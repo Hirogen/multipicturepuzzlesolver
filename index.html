@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puzzle gap finder</title>
+<meta name="description" content="Photograph your jigsaw and its loose pieces, tap the gaps, and see which piece fits. Photos stay on your phone.">
+<meta name="theme-color" content="#d79f58">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d79f58'/%3E%3Cpath fill='%231238c4' d='M7 10h6a3.4 3.4 0 1 1 6 0h6v6a3.4 3.4 0 1 0 0 6v4H7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17120c);--ink:light-dark(#1d1710,#f6ecdd);--soft:light-dark(#6a5a45,#c3b091);--line:light-dark(#dccbb2,#4a3b28);--card:light-dark(#d79f58,#8a5b22);--onc:light-dark(#1d1710,#fff);--hit:light-dark(#1238c4,#9db2ff);--onhit:light-dark(#fff,#10163a);--board:#2a2118}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 "Familjen Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:25px;line-height:1.05}h2{font-size:22px;line-height:1.15}h3{font-size:18px;line-height:1.25}
+.w{max-width:1100px;margin:auto;padding-inline:16px}
+button,.file{font:inherit;font-weight:700;line-height:1.2;min-height:46px;padding:9px 16px;border-radius:9px;border:2px solid currentColor;background:none;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-align:center}
+.file{position:relative}.file input{position:absolute;opacity:0;width:1px;height:1px}
+.main{background:var(--hit);color:var(--onhit);border-color:var(--hit)}button:disabled{opacity:.45;cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible,.file:focus-within{outline:3px solid var(--hit);outline-offset:2px}
+input[type=number]{font:inherit;font-weight:700;width:110px;min-height:46px;padding:6px 10px;border:2px solid var(--ink);border-radius:9px;background:var(--bg);color:var(--ink)}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--hit)}
+[hidden]{display:none!important}.soft{color:var(--soft);font-size:15px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{background:var(--card);color:var(--onc);padding-block:12px}header .w{display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:46px}
+#start{padding-block:22px 28px;display:grid;gap:18px;justify-items:start}#start p{max-width:56ch}#start label.row{display:flex;gap:12px;align-items:center;font-weight:700}
+#stage{position:relative;background:var(--board);height:min(56vh,680px);min-height:320px;overflow:hidden}#cv{width:100%;height:100%;display:block;touch-action:none}
+#zoom{position:absolute;right:10px;bottom:10px;display:flex;gap:6px}#zoom button{background:#fff;color:#1d1710;border-color:#1d1710;width:46px;padding:0;font-size:21px}
+#strip{display:flex;gap:8px;overflow-x:auto;padding:10px 16px;border-bottom:1px solid var(--line);scrollbar-width:thin}
+#strip>*{flex:none}#strip .ph{width:92px;min-height:88px;padding:4px;flex-direction:column;gap:3px;justify-content:flex-start;border-color:var(--line);font-size:14px}#strip .ph[aria-pressed=true]{background:none;color:inherit;border-color:var(--hit);box-shadow:inset 0 0 0 1px var(--hit)}
+#strip canvas{width:80px;height:54px;border-radius:5px;background:var(--board);display:block}#strip .file{min-height:88px;border-style:dashed;max-width:130px}
+#say{padding-block:12px 10px;font-weight:700}#bar{display:flex;flex-wrap:wrap;gap:10px;padding-bottom:16px}#chips{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:14px}#chips button{min-height:44px;padding:6px 12px;gap:8px}
+.gap{border-top:1px solid var(--line);padding-block:18px 22px}.list{display:grid;gap:18px;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));margin-top:14px}
+@media (max-width:520px){.list{grid-template-columns:1fr 1fr;gap:16px 12px}.hit button{padding-inline:6px}}
+.hit canvas{width:100%;aspect-ratio:1;display:block;background:var(--board);border-radius:9px}.hit p{font-size:15px;line-height:1.35;color:var(--soft);margin-top:7px}.hit b{color:var(--ink);display:block}.hit button{width:100%;margin-top:8px}
+#set{border-top:1px solid var(--line);padding-block:16px 24px;display:grid;gap:20px 34px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}#set h2{grid-column:1/-1}#set p{margin-bottom:8px}#set label{display:block;font-weight:700}#set .acts{display:flex;flex-wrap:wrap;gap:10px}
+#tips{background:var(--card);color:var(--onc);padding-block:26px 34px}#tips ul{margin:12px 0 0;padding-left:20px;display:grid;gap:8px;max-width:68ch}#tips p{margin-top:14px}
+</style></head><body>
+<header><div class="w"><h1>Puzzle gap finder</h1><button id="reset" hidden>Start over</button></div></header>
+
+<section id="start" class="w">
+<h2>Which loose piece fits this gap?</h2>
+<p>First, one photo of the whole puzzle with its complete border. After that you add photos of the loose pieces, as many as you like, and tap the gaps you want to fill.</p>
+<label class="row">Pieces in the whole puzzle<input type="number" class="count" value="1000" min="12" max="20000" inputmode="numeric"></label>
+<label class="file main">Add the puzzle photo<input class="add" data-role="puzzle" type="file" accept="image/*"></label>
+<p class="soft">No photo at hand? <button id="demo">Try the example</button></p>
+</section>
+
+<div id="work" hidden>
+<div id="stage"><canvas id="cv" aria-label="Your photo. On the puzzle photo, tap a gap to mark it."></canvas><div id="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Show whole photo">⤢</button></div></div>
+<div id="strip" aria-label="Your photos"></div>
+<main class="w">
+<p id="say" role="status" aria-live="polite"></p>
+<div id="chips" aria-label="Marked gaps"></div>
+<div id="bar"><button class="main" id="go" disabled>Find pieces</button><button id="boxm" aria-pressed="false">Draw a box</button></div>
+<section id="res" aria-label="Results"></section>
+<section id="set">
+<h2 id="sett"></h2>
+<div id="setcount"><label>Pieces in the whole puzzle <input type="number" class="count" value="1000" min="12" max="20000" inputmode="numeric"></label><p class="soft">Used to work out how big one piece is. Take the number on the box.</p></div>
+<div><label id="corl">Straighten</label><p class="soft" id="corp"></p><button id="cor">Tap 4 corners</button></div>
+<div><label for="thr">Piece detection</label><p class="soft">Move this if pieces are missing or the board is outlined.</p><input id="thr" type="range" min="25" max="170" value="90"></div>
+<div class="acts"><label class="file" id="repl">Replace the puzzle photo<input class="add" data-role="puzzle" type="file" accept="image/*"></label><button id="del">Remove this photo</button></div>
+</section></main></div>
+
+<section id="tips"><div class="w"><h2>Photos that work</h2><ul>
+<li>Puzzle: get the whole border in the picture, as large as possible, in full camera quality. Photos sent through a messenger are too small.</li>
+<li>Loose pieces: lay 15 to 40 of them on the brown board, picture side up, not touching each other.</li>
+<li>Hold the phone level above the middle. Going a bit higher and zooming in 2× is better than going close.</li>
+<li>Use even light and no flash. Dark shadows look like dark pieces.</li>
+<li>Gaps closed all around give the surest answer. In a corner with 2 sides, several pieces can look right.</li></ul>
+<p>Your photos stay on this device. They aren’t uploaded.</p></div></section>
+<script src="engine.js"></script><script src="sample.js"></script><script src="app.js"></script>
+</body></html>
