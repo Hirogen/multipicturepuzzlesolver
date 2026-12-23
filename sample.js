@@ -94,5 +94,7 @@ function samplePuzzle({ seed = 7, N = 12, K = 9 } = {}) {
     for (let n = 0, t = 0; n < singles && t < 900; t++) { const x = 1 + (R() * (N - 2) | 0), y = 1 + (R() * (K - 2) | 0); if (has(x, y) || has(x - 1, y) || has(x + 1, y) || has(x, y - 1) || has(x, y + 1)) continue; out.push([x, y]); n++; }
     return out;
   };
-  return { N, K, R, boardPhoto, loosePhoto, holes, shuffle: a => { for (let i = a.length - 1; i > 0; i--) { const j = R() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; } };
+  // What the piece at x, y has on its right, lower, left, upper side: 1 leg, -1 opening, 0 flat
+  const knob = (x, y, k) => k === 0 ? (x === N - 1 ? 0 : -vE[y][x + 1].s) : k === 1 ? (y === K - 1 ? 0 : hE[y + 1][x].s) : k === 2 ? (x ? vE[y][x].s : 0) : y ? -hE[y][x].s : 0;
+  return { knob, N, K, R, boardPhoto, loosePhoto, holes, shuffle: a => { for (let i = a.length - 1; i > 0; i--) { const j = R() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; } };
 }

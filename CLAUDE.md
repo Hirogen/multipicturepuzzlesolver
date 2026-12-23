@@ -22,11 +22,14 @@ Live: https://hirogen.github.io/multipicturepuzzlesolver/ (GitHub Pages serves t
 3. Edges are then placed half way between inside and outside colour, along the normal (`refine`), to a fraction of a pixel, in the large copy of the photo.
 4. Puzzle photo: border = 4 lines by voting; with the focal length this gives the camera position. `layout` sorts pixels into bare, finished, loose. `anchors` are open knobs and notches of the finished part.
 5. Unit: LEN = typical piece size (area between the 4 corners). Photos are never warped; outlines are mapped to the board plane.
-6. Every piece is tried at every anchor in the area (`place`), refined by least squares. Then three kinds of evidence: outline fit, seams between finished neighbours that continue the piece's sides (`seams`), colours that continue (`colour`, light removed with the bare board's colour).
-7. Control: every piece is also tried mirrored, which can never fit. "Good match" needs clear evidence and more than the mirrored pieces reach at the same place.
+6. Every piece is tried at every anchor in the area (`place`), refined by least squares. Then three kinds of evidence: outline fit, seams between finished neighbours that continue the piece's sides (`seams`), colours that continue (`colour`).
+   - Hard rules, no points: a leg only goes into an opening (`locks`, against finished neighbours; `agree`, between two suggestions side by side), and a clearly different tone is out (`off`).
+   - Light: only brightness is evened out, using bare board nearby. Never divide by the board's colour channel by channel: brown has almost no blue, and whole areas turned blue or yellow. White is matched between photos by their brightest pieces.
+7. `grade` turns scores into good match, possible or hidden. "Doesn't fit" crosses a piece out for one place for good (`misfits`), "It fits" uses it up.
+8. Control: every piece is also tried mirrored, which can never fit. "Good match" needs clear evidence and more than the mirrored pieces reach at the same place.
 
 ## What we learned from real photos
-- Sent through WhatsApp a puzzle photo has about 36 pixels per piece. Outline alone is then no better than chance with 2 finished sides: real and mirrored pieces score alike. Seams and colour lift strong finds to about 2 to 1 over chance. Drawn puzzles suggest original photos (75+ pixels) are far better.
+- Sent through WhatsApp a puzzle photo has about 36 pixels per piece. Outline alone is then no better than chance with 2 finished sides: real and mirrored pieces score alike. With seams and colour, strong finds are still about as common as among mirrored pieces, so the app calls them "best guess" there. Drawn puzzles suggest original photos (75+ pixels) are far better.
 - Pieces of this cut are very alike; sizes vary only by about 5%, which makes the scale between photos reliable.
 - A closed gap has the shape of a piece. It must be told apart by its colour.
 - Judging fits by eye, or by colour and knob count alone, gave wrong answers repeatedly.
@@ -39,7 +42,7 @@ Live: https://hirogen.github.io/multipicturepuzzlesolver/ (GitHub Pages serves t
 
 ## Ideas, most useful first
 1. Confirm finds by hand and record them as a real test set.
-2. Learn from pieces confirmed with "It fits": scale, colour shift, thickness.
+2. Learn from "It fits" and "Doesn't fit": scale, colour shift, thickness, weights.
 3. Better dark pieces: model the shadow side and the lit side wall.
 4. A photo of the box lid as a map: which colours belong where.
 5. Installable offline app (PWA).

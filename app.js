@@ -15,20 +15,21 @@ const main = helper(), team = [...Array(Math.max(1, Math.min(3, (navigator.hardw
 const JOBS = [['seam', 'dark'], ['seamgrow', 'darkgrow'], ['bright', 'both']];
 
 // ---------- state ----------
-let photos = [], used = [], filled = [], area = null, found = null, act = null, seq = 1, demo = false, busy = false;
+let photos = [], used = [], filled = [], misfits = [], area = null, found = null, act = null, seq = 1, demo = false, busy = false;
 let V = { s: 1, x: 0, y: 0 }, mode = 'move', cor = [], drag = null, hot = null; // mode: move, area, cor
 const puzzle = () => photos.find(p => p.role === 'puzzle'), loose = () => photos.filter(p => p.role === 'pieces'), byId = id => photos.find(p => p.id === id);
 const label = p => p.role === 'puzzle' ? 'Puzzle' : 'Photo ' + (loose().indexOf(p) + 1), plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const say = t => { $('say').textContent = t; }, total = () => photos.reduce((a, p) => a + (p.p?.length || 0), 0) - usedKeys().length;
-// Used pieces are remembered by position, so they survive a new analysis of the photo
-const usedKeys = () => used.map(u => { const p = byId(u.id), i = p?.p ? p.p.findIndex(q => Math.hypot(q.x - u.x, q.y - u.y) < (p.len || 60) * .3) : -1; return i < 0 ? null : u.id + ':' + i; }).filter(Boolean);
+// Pieces are remembered by position, so they survive a new analysis of the photo
+const keyOf = u => { const p = byId(u.id), i = p?.p ? p.p.findIndex(q => Math.hypot(q.x - u.x, q.y - u.y) < (p.len || 60) * .3) : -1; return i < 0 ? null : u.id + ':' + i; }, usedKeys = () => used.map(keyOf).filter(Boolean);
+const { grade, agree } = engine(); // how sure a suggestion is
 
 // ---------- keep the photos if the phone reloads the page ----------
 const db = new Promise(y => { try { const r = indexedDB.open('puzzle-gap-finder', 1); r.onupgradeneeded = () => { r.result.createObjectStore('photos', { keyPath: 'id' }); r.result.createObjectStore('meta'); }; r.onsuccess = () => y(r.result); r.onerror = () => y(null); } catch { y(null); } });
 const tx = async (store, fn) => { const d = await db; if (!d || demo) return; return new Promise(y => { try { const t = d.transaction(store, 'readwrite'), r = fn(t.objectStore(store)); t.oncomplete = () => y(r?.result); t.onerror = t.onabort = () => y(); } catch { y(); } }); };
 // Plain bytes instead of the file itself: Safari can refuse to store files.
 const keep = async p => { if (demo) return; const data = await p.file.arrayBuffer(); return tx('photos', s => s.put({ id: p.id, role: p.role, data, type: p.file.type, quad: p.userQuad })); };
-const keepMeta = () => tx('meta', s => s.put({ used, filled, area }, 'state'));
+const keepMeta = () => tx('meta', s => s.put({ used, filled, misfits, area }, 'state'));
 
 // ---------- photos ----------
 // Focal length in 35 mm terms from the photo's EXIF data. Phones' main cameras are about 26 mm.
@@ -70,7 +71,7 @@ async function add(files, role) {
       say(role === 'puzzle' ? 'Looking for the border and the pieces…' : files.length > 1 ? `Finding the pieces, photo ${i + 1} of ${files.length}…` : 'Finding the pieces…');
       const p = { id: 'p' + Date.now().toString(36) + seq++, role, file, mm: file.mm };
       try { await analyse(p); } catch (x) { console.error(x); bad.push(file.name || 'photo'); continue; }
-      if (role === 'puzzle') { const o = puzzle(); if (o) await drop(o); area = found = null; filled = []; $('res').replaceChildren(); photos.unshift(p); } else photos.push(p);
+      if (role === 'puzzle') { const o = puzzle(); if (o) await drop(o); area = found = null; filled = []; misfits = []; $('res').replaceChildren(); photos.unshift(p); } else photos.push(p);
       await keep(p); await show(p);
     }
     keepMeta();
@@ -79,8 +80,11 @@ async function add(files, role) {
   if (bad.length) { const t = `${bad.length === 1 ? 'This photo' : bad.length + ' photos'} couldn’t be opened. Save as JPEG and try again.`; say(t); if (!photos.length) alert(t); return; }
   if (role === 'pieces' && puzzle()?.quad) { const n = photos.slice(-files.length).reduce((a, p) => a + p.p.length, 0); await show(puzzle()); if (area) return search(); next(); return n ? 0 : say('No loose pieces found in the new photo. The surface should be plain, brown or beige.'); } next();
 }
-async function drop(p) { photos = photos.filter(q => q !== p); used = used.filter(u => u.id !== p.id); cache.delete(p.id); await main('drop', p.id); await tx('photos', s => s.delete(p.id)); }
-async function wipe() { await tx('photos', s => s.clear()); await tx('meta', s => s.clear()); cache.clear(); photos = []; used = []; filled = []; area = found = act = hot = null; mode = 'move'; demo = false; await main('reset'); $('res').replaceChildren(); $('start').hidden = false; $('work').hidden = true; state(); }
+async function drop(p) { photos = photos.filter(q => q !== p); used = used.filter(u => u.id !== p.id); misfits = misfits.filter(u => u.id !== p.id); cache.delete(p.id); await main('drop', p.id); await tx('photos', s => s.delete(p.id)); }
+async function wipe() { await tx('photos', s => s.clear()); await tx('meta', s => s.clear()); cache.clear(); photos = []; used = []; filled = []; misfits = []; area = found = act = hot = null; mode = 'move'; demo = false; await main('reset'); $('res').replaceChildren(); $('start').hidden = false; $('work').hidden = true; state(); }
+
+// Below this size even the best find can be coincidence, so it isn't called a good match
+const small = () => !!puzzle()?.quad && puzzle().len < 55;
 
 // ---------- what to do next ----------
 function next() {
@@ -93,7 +97,7 @@ function next() {
 function state() {
   const p = puzzle(); $('reset').hidden = !photos.length; $('region').disabled = busy || !p?.quad; $('region').textContent = mode === 'area' ? 'Drag a frame on the photo' : area ? 'Mark another area' : 'Mark an area'; $('region').setAttribute('aria-pressed', mode === 'area'); $('again').hidden = !area; $('cor').textContent = mode === 'cor' ? 'Cancel' : 'Tap 4 corners';
   $('strip').replaceChildren(...photos.map(q => { const b = el('button', { className: 'ph', onclick: () => { if (busy) return; mode = 'move'; hot = null; show(q).then(() => found ? 0 : next()); } }, q.thumb || '', label(q) + ` (${q.p?.length ?? '…'})`); b.setAttribute('aria-pressed', q === act); return b; }), adder());
-  const small = p?.quad && p.len < 55; $('small').hidden = !small; if (small) $('small').textContent = `This puzzle photo is small: only ${Math.round(p.len)} pixels per piece, so several pieces look right for the same place. With the original photo from your camera the answers get much surer.`;
+  $('small').hidden = !small(); if (small()) $('small').textContent = `This puzzle photo is small: only ${Math.round(p.len)} pixels per piece, so many pieces look right for the same place and the numbers are only guesses. Use the original photo from your camera, not one sent through a messenger.`;
   if (act) { const z = act.role === 'puzzle'; $('sett').textContent = z ? 'Puzzle photo' : label(act); $('setcor').hidden = $('repl').hidden = !z; $('del').hidden = z; $('corp').textContent = act.quad ? 'The blue line should follow the edge of the puzzle. If it doesn’t, tap the 4 outer corners yourself.' : 'Not found yet. Tap the 4 outer corners of the puzzle.'; }
   for (const i of ['reset', 'again', 'cor', 'del']) $(i).disabled = busy; for (const i of document.querySelectorAll('.add')) i.disabled = busy;
 }
@@ -145,13 +149,21 @@ async function corners() { const p = act; p.userQuad = cor.map(([x, y]) => [x / 
 async function search() {
   found = null; hot = null; $('res').replaceChildren(); if (act !== puzzle()) await show(puzzle()); look(area.x0, area.y0, area.x1, area.y1); let r;
   await work('Searching…', async () => { prog = p => say(`Searching ${plural(total(), 'loose piece')}… ${Math.round(p * 100)}%`); r = await main('search', area, usedKeys(), filled); prog = null; }); if (!r) return;
+  found = { raw: r.places, open: r.open, places: [], no: new Map() }; await arrange(); const { places } = found, sure = places.filter(p => p.c[0].sure === 2).length;
+  say(places.length ? `${sure ? (small() ? plural(sure, 'best guess').replace('guesss', 'guesses') : plural(sure, 'good match').replace('matchs', 'matches')) + (places.length > sure ? ' (green) and ' + plural(places.length - sure, 'possible place') + ' (brown).' : ' (green).') : plural(places.length, 'possible place') + ', none certain.'} The same numbers are on the loose pieces.` : r.places.length ? 'No loose piece in your photos fits here well enough.' : r.open ? 'No place here has 2 finished neighbours. Mark an area along the finished part.' : 'There is no open edge here. Mark an area along the finished part.');
+}
+// What is shown: without used pieces and without what was tried and didn't fit. Numbers stay the same while they are on screen.
+async function arrange() {
+  const gone = new Set(usedKeys()), bad = misfits.map(m => [keyOf(m), m.at]), full = p => filled.some(f => Math.hypot(f[0] - p.x, f[1] - p.y) < puzzle().len * .45);
+  const live = found.raw.filter(p => !full(p)).map(p => { const c = p.c.filter(c => { const k = c.id + ':' + c.i; return !gone.has(k) && !bad.some(([b, at]) => b === k && Math.hypot(at[0] - p.x, at[1] - p.y) < puzzle().len * .45); }).map(c => ({ ...c })); grade(c, p.chance); return { raw: p, c }; });
   // A piece that clearly belongs in one place isn't offered elsewhere
-  const home = new Map(); for (const p of r.places) for (const c of p.c) if (c.sure === 2) { const k = c.id + ':' + c.i, o = home.get(k); if (!o || c.sc > o.sc) home.set(k, { p, sc: c.sc }); }
-  for (const p of r.places) p.c = p.c.filter(c => { const o = home.get(c.id + ':' + c.i); return c.sure && (!o || o.p === p); }).slice(0, 3);
-  const all = r.places.length, places = r.places.filter(p => p.c.length).sort((a, b) => b.c[0].sure - a.c[0].sure || b.c[0].sc - a.c[0].sc), no = new Map(); for (const i of [0, 1, 2]) for (const p of places) if (p.c[i]) { const k = p.c[i].id + ':' + p.c[i].i; if (!no.has(k)) no.set(k, no.size + 1); }
-  for (const p of places) { p.x = p.c[0].at[0]; p.y = p.c[0].at[1]; } found = { places, no, all }; state(); draw(); const sure = places.filter(p => p.c[0].sure === 2).length;
-  say(places.length ? `${sure ? plural(sure, 'good match').replace('matchs', 'matches') + (places.length > sure ? ' (green) and ' + plural(places.length - sure, 'possible place') + ' (brown).' : ' (green).') : plural(places.length, 'possible place') + ', none certain.'} The same numbers are on the loose pieces.` : all ? 'No loose piece in your photos fits here well enough.' : r.open ? 'No place here has 2 finished neighbours. Mark an area along the finished part.' : 'There is no open edge here. Mark an area along the finished part.');
-  for (const [i, p] of places.entries()) $('res').append(await card(p, i));
+  const home = new Map(); for (const p of live) for (const c of p.c) if (c.sure === 2) { const k = c.id + ':' + c.i, o = home.get(k); if (!o || c.sc > o.sc) home.set(k, { p, sc: c.sc }); }
+  for (const p of live) p.c = p.c.filter(c => { const o = home.get(c.id + ':' + c.i); return c.sure && (!o || o.p === p); });
+  // Two suggestions side by side must fit each other too: the stronger place decides
+  const done = []; for (const p of live.filter(p => p.c.length).sort((a, b) => b.c[0].sure - a.c[0].sure || b.c[0].sc - a.c[0].sc)) { p.c = p.c.filter(c => done.every(d => agree(d, c))).slice(0, 3); if (p.c.length) done.push(p.c[0]); }
+  const places = live.filter(p => p.c.length).sort((a, b) => b.c[0].sure - a.c[0].sure || b.c[0].sc - a.c[0].sc), old = found.no, no = new Map(); let n = Math.max(0, ...old.values());
+  for (const p of places) for (const c of p.c) { const k = c.id + ':' + c.i; if (old.has(k)) no.set(k, old.get(k)); } for (const i of [0, 1, 2]) for (const p of places) if (p.c[i]) { const k = p.c[i].id + ':' + p.c[i].i; if (!no.has(k)) no.set(k, ++n); }
+  for (const p of places) { p.x = p.c[0].at[0]; p.y = p.c[0].at[1]; } Object.assign(found, { places, no }); state(); draw(); const cards = []; for (const [i, p] of places.entries()) cards.push(await card(p, i)); $('res').replaceChildren(...cards);
 }
 const where = c => { const p = byId(c.id), q = p.p[c.i], h = ['left', 'middle', 'right'][Math.min(2, q.x / p.w * 3 | 0)], v = ['top', 'centre', 'bottom'][Math.min(2, q.y / p.h * 3 | 0)]; return `${p.role === 'puzzle' ? 'on the puzzle photo' : 'in ' + label(p).toLowerCase()}, ${v} ${h}`; };
 async function card(p, n) {
@@ -160,15 +172,22 @@ async function card(p, n) {
     const ph = byId(c.id), k = c.id + ':' + c.i, q = ph.p[c.i], a = el('canvas', { width: 360, height: 360 }), b = el('canvas', { width: 360, height: 360 }), img = await picture(ph), no = found.no.get(k); if (!img.width) continue; laid(a, base, c, q, img, ph);
     const g = b.getContext('2d'), z = 360 / (ph.len * 4.4); g.setTransform(z, 0, 0, z, 180 - q.x * z, 180 - q.y * z); g.drawImage(img, 0, 0); path(g, q.pts); g.lineWidth = 3 / z; g.strokeStyle = '#fff'; g.stroke(); g.lineWidth = 1.6 / z; g.strokeStyle = '#1238c4'; g.stroke();
     let t = Math.round(c.th * 180 / Math.PI) % 360; if (t > 180) t -= 360; if (t < -180) t += 360;
-    list.append(el('div', { className: 'hit' }, a, b, el('p', {}, el('span', { className: 'no' + (c.sure === 2 ? ' sure' : ''), textContent: no }), el('b', { textContent: c.sure === 2 ? 'Good match' : 'Possible' }), ` · ${where(c)} · ${Math.abs(t) < 4 ? 'already the right way round' : `turn ${Math.abs(t)}° ${t > 0 ? 'right' : 'left'}`}`),
+    list.append(el('div', { className: 'hit' }, a, b, el('p', {}, el('span', { className: 'no' + (c.sure === 2 ? ' sure' : ''), textContent: no }), el('b', { textContent: c.sure === 2 ? small() ? 'Best guess' : 'Good match' : 'Possible' }), ` · ${where(c)} · ${Math.abs(t) < 4 ? 'already the right way round' : `turn ${Math.abs(t)}° ${t > 0 ? 'right' : 'left'}`}`),
       el('button', { textContent: 'Show piece', onclick: async () => { hot = k; await show(ph, [q.x - ph.len * 4, q.y - ph.len * 4, q.x + ph.len * 4, q.y + ph.len * 4]); say(`Number ${no}, ${where(c)}.`); $('stage').scrollIntoView({ block: 'start', behavior: 'smooth' }); } }),
-      el('button', { textContent: 'It fits', onclick: () => { used.push({ id: c.id, x: q.x, y: q.y }); filled.push([p.x, p.y]); found.places = found.places.filter(o => o !== p); for (const o of found.places) o.c = o.c.filter(e => e.id + ':' + e.i !== k); found.places = found.places.filter(o => o.c.length); found.no.delete(k); sec.replaceChildren(el('h3', { textContent: `Number ${no} is placed` }), el('p', { className: 'soft', textContent: 'It won’t be suggested again. After a few pieces, take a new photo of the puzzle: more neighbours make the next answers surer.' })); keepMeta(); state(); draw(); } })));
+      el('button', { textContent: 'It fits', onclick: () => answer(p, c, q, no, true) }), el('button', { textContent: 'Doesn’t fit', onclick: () => answer(p, c, q, no, false) })));
   }
   return sec;
 }
+async function answer(p, c, q, no, fits) {
+  if (busy) return; const at = [p.raw.x, p.raw.y], top = $('place' + found.places.indexOf(p))?.getBoundingClientRect().top; if (fits) { used.push({ id: c.id, x: q.x, y: q.y }); filled.push(at); } else misfits.push({ id: c.id, x: q.x, y: q.y, at }); keepMeta(); hot = null;
+  await arrange(); const i = found.places.findIndex(o => o.raw === p.raw), next = i >= 0 && found.places[i]; if (next && top != null) scrollBy(0, $('place' + i).getBoundingClientRect().top - top);
+  say(fits ? `Number ${no} is placed. After a few pieces, take a new photo of the puzzle: more neighbours make the next answers surer.` : `Number ${no} is crossed out for this place.${next ? ` Next: number ${found.no.get(next.c[0].id + ':' + next.c[0].i)}.` : ' No other piece in your photos fits there.'}`);
+}
 function laid(c, base, r, q, img, ph) { // the loose piece laid into the gap
   const g = c.getContext('2d'), P = puzzle(), s = c.width / (P.len * 2.4), k = P.len / ph.len; g.setTransform(s, 0, 0, s, c.width / 2 - r.at[0] * s, c.height / 2 - r.at[1] * s); g.drawImage(base, 0, 0);
-  g.save(); path(g, r.pts); g.clip(); const mid = pts => pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]), m = mid(r.pts), n = mid(q.pts); g.translate(...m); g.rotate(r.th); g.scale(k, k); g.translate(-n[0], -n[1]); g.drawImage(img, 0, 0); g.restore(); path(g, r.pts); g.lineWidth = 2 / s; g.strokeStyle = '#1238c4'; g.stroke();
+  g.save(); path(g, r.pts); g.clip(); const mid = pts => pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]), m = mid(r.pts), n = mid(q.pts); g.translate(...m); g.rotate(r.th); g.scale(k, k); g.translate(-n[0], -n[1]); g.drawImage(img, 0, 0); g.restore();
+  // same light as around the gap, so the colours can be compared by eye
+  const t = el('canvas', { width: c.width, height: c.height }), h = t.getContext('2d'); h.setTransform(g.getTransform()); path(h, r.pts); h.fill(); const a = h.getImageData(0, 0, c.width, c.height).data, o = g.getImageData(0, 0, c.width, c.height), e = o.data; for (let i = 0; i < e.length; i += 4) if (a[i + 3] > 127) for (let j = 0; j < 3; j++) e[i + j] *= r.paint[j]; g.putImageData(o, 0, 0); path(g, r.pts); g.lineWidth = 2 / s; g.strokeStyle = '#1238c4'; g.stroke();
 }
 
 // ---------- controls ----------
@@ -192,11 +211,11 @@ async function restore() {
   let crashed = false; try { crashed = localStorage.opening === '1'; localStorage.opening = '1'; } catch { /* storage blocked */ }
   const clear = () => { try { localStorage.removeItem('opening'); } catch { /* storage blocked */ } }; if (crashed && !confirm('Open your photos from last time?')) { await wipe(); return clear(); }
   rows.sort((a, b) => (b.role === 'puzzle') - (a.role === 'puzzle') || (a.id < b.id ? -1 : 1)); $('start').hidden = true; $('work').hidden = false;
-  await work('Opening your photos…', async () => { for (const [i, r] of rows.entries()) { say(`Opening your photos, ${i + 1} of ${rows.length}…`); const p = { id: r.id, role: r.role, file: new Blob([r.data], { type: r.type }), userQuad: r.quad }; try { await analyse(p); photos.push(p); await show(p); } catch (x) { console.error(x); } } used = m?.used || []; filled = m?.filled || []; area = m?.area || null; if (puzzle()) await show(puzzle()); });
+  await work('Opening your photos…', async () => { for (const [i, r] of rows.entries()) { say(`Opening your photos, ${i + 1} of ${rows.length}…`); const p = { id: r.id, role: r.role, file: new Blob([r.data], { type: r.type }), userQuad: r.quad }; try { await analyse(p); photos.push(p); await show(p); } catch (x) { console.error(x); } } used = m?.used || []; filled = m?.filled || []; misfits = m?.misfits || []; area = m?.area || null; if (puzzle()) await show(puzzle()); });
   clear(); if (!photos.length) return wipe(); if (area && puzzle()?.quad) await search(); else next();
 }
 const ready = restore();
 
 // For the tests
-window.__t = { ready, get photos() { return photos; }, get found() { return found; }, get area() { return area; }, get busy() { return busy; }, get used() { return used; }, get mode() { return mode; }, screen: (x, y) => { const r = cv.getBoundingClientRect(); return [r.left + V.x + x * V.s, r.top + V.y + y * V.s]; } };
+window.__t = { ready, get photos() { return photos; }, get found() { return found; }, get area() { return area; }, get busy() { return busy; }, get used() { return used; }, get misfits() { return misfits; }, get mode() { return mode; }, screen: (x, y) => { const r = cv.getBoundingClientRect(); return [r.left + V.x + x * V.s, r.top + V.y + y * V.s]; } };
 }
