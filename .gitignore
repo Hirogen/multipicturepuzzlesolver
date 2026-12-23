@@ -1,3 +1,4 @@
 node_modules/
 test/photos/*
 !test/photos/.gitkeep
+testpictures/

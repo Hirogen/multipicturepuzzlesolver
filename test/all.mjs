@@ -7,4 +7,4 @@ const run = (...a) => new Promise(done => {
   p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
   p.on('close', code => { console.log(`--- ${a.join(' ')}${code ? '  FAILED' : ''}\n${out}`); if (code) process.exitCode = 1; done(); });
 });
-await Promise.all([run('synthetic.mjs'), run('engine.mjs'), run('app.mjs', 'small'), run('app.mjs', 'full-size')]);
+await Promise.all([run('synthetic.mjs'), run('engine.mjs'), run('app.mjs', 'drawn'), run('app.mjs', 'real'), run('real.mjs')]);
