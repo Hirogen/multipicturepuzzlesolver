@@ -4,8 +4,11 @@
 function engine() {
   'use strict';
   const GRID = 48;          // distance-field cells per piece width
-  const TAU = .06;          // visible side wall per unit of slant, in piece widths
+  const TAU = .05;          // visible side wall per unit of slant, in piece widths
   const NP = 240;           // points per piece outline
+  // How much colours differ where two pieces really belong together (brightness, red-green, yellow-blue; see tint). Measured along
+  // 160 seams of the finished part of a real photo, where a piece's tone differs by only 1.4, .3 and .6. The rest is room for uneven light.
+  const PATTERN = [4.3, .8, 1.4], TONE = [4, 1.2, 2], TONE2 = [5, 1.6, 2.6], TONE3 = [7, 2.5, 4]; // along the seam; whole piece, same photo; other photo; other photo with a rough white
   let puz = null;           // the puzzle photo
   const lib = new Map();    // photo id -> its loose pieces
 
@@ -27,9 +30,10 @@ function engine() {
   // ---------- two pictures made from the photo ----------
   // N "warmth": how brown a pixel is for its brightness, evened out so bare board is about 180 everywhere. Pieces are well below.
   // B brightness.
+  const warm = (r, g, b) => Math.max(0, Math.min(255, (r - b) / (r + g + b + 40) * 500 + 60)), luma = (r, g, b) => .3 * r + .59 * g + .11 * b;
   function fields({ data: d, w: W, h: H }) {
     const n = W * H, a = new Float32Array(n), l = new Float32Array(n);
-    for (let i = 0, j = 0; i < n; i++, j += 4) { const r = d[j], g = d[j + 1], b = d[j + 2]; a[i] = Math.max(0, Math.min(255, (r - b) / (r + g + b + 40) * 500 + 60)); l[i] = .3 * r + .59 * g + .11 * b; }
+    for (let i = 0, j = 0; i < n; i++, j += 4) { const r = d[j], g = d[j + 1], b = d[j + 2]; a[i] = warm(r, g, b); l[i] = luma(r, g, b); }
     const sm = s => { const o = new Uint8ClampedArray(s.length); for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; o[i] = (4 * s[i] + 2 * (s[i - 1] + s[i + 1] + s[i - W] + s[i + W]) + s[i - W - 1] + s[i - W + 1] + s[i + W - 1] + s[i + W + 1]) / 16; } return o; };
     const A = sm(a), B = sm(l), few = A.filter((_, i) => i % 97 === 0).sort(), top = few[few.length * .8 | 0];
     return { N: level(A, W, H, Math.round(W / 45), .85, top * .75, 180), B, W, H };
@@ -38,8 +42,15 @@ function engine() {
   function level(V, W, H, cell, pc, floor, ref) {
     const gw = Math.ceil(W / cell), gh = Math.ceil(H / cell), g = new Float32Array(gw * gh), hs = [...Array(gw * gh)].map(() => new Uint16Array(64)); for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) hs[(y / cell | 0) * gw + (x / cell | 0)][Math.min(63, V[y * W + x] >> 2)]++;
     for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const h = new Uint32Array(64); let n = 0; for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) if (y + v >= 0 && x + u >= 0 && y + v < gh && x + u < gw) { const k = hs[(y + v) * gw + x + u]; for (let i = 0; i < 64; i++) { h[i] += k[i]; n += k[i]; } } let i = 0, s = h[0]; while (s < n * pc && i < 63) s += h[++i]; g[y * gw + x] = Math.max(floor, i * 4 + 2); }
-    const o = new Uint8ClampedArray(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const X = Math.max(0, Math.min(gw - 1.001, x / cell - .5)), Y = Math.max(0, Math.min(gh - 1.001, y / cell - .5)), a = X | 0, b = Y | 0, f = X - a, q = Y - b, x1 = Math.min(gw - 1, a + 1), y1 = Math.min(gh - 1, b + 1); o[y * W + x] = V[y * W + x] * ref / ((g[b * gw + a] * (1 - f) + g[b * gw + x1] * f) * (1 - q) + (g[y1 * gw + a] * (1 - f) + g[y1 * gw + x1] * f) * q); }
+    const at = (x, y) => { const X = Math.max(0, Math.min(gw - 1.001, x / cell - .5)), Y = Math.max(0, Math.min(gh - 1.001, y / cell - .5)), a = X | 0, b = Y | 0, f = X - a, q = Y - b, x1 = Math.min(gw - 1, a + 1), y1 = Math.min(gh - 1, b + 1); return ref / ((g[b * gw + a] * (1 - f) + g[b * gw + x1] * f) * (1 - q) + (g[y1 * gw + a] * (1 - f) + g[y1 * gw + x1] * f) * q); };
+    const o = new Uint8ClampedArray(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) o[y * W + x] = V[y * W + x] * at(x, y); o.at = at;
     return o;
+  }
+  // How bright pieces (or bare board) typically are around each place: the median of the pixels that count, 0 where there are none
+  function typical(B, W, H, cell, counts) {
+    const gw = Math.ceil(W / cell), gh = Math.ceil(H / cell), hs = [...Array(gw * gh)].map(() => new Uint16Array(64)), g = new Float32Array(gw * gh); for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) { const i = y * W + x; if (counts(i)) hs[(y / cell | 0) * gw + (x / cell | 0)][B[i] >> 2]++; }
+    for (let r = 2; r < 7; r += 2) for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { if (g[y * gw + x]) continue; const h = new Uint32Array(64); let n = 0; for (let v = -r; v <= r; v++) for (let u = -r; u <= r; u++) if (y + v >= 0 && x + u >= 0 && y + v < gh && x + u < gw) { const k = hs[(y + v) * gw + x + u]; for (let i = 0; i < 64; i++) { h[i] += k[i]; n += k[i]; } } if (n < cell * cell / 2) continue; let i = 0, c = h[0]; while (c < n * .5 && i < 63) c += h[++i]; g[y * gw + x] = i * 4 + 2; }
+    const o = new Uint8ClampedArray(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) o[y * W + x] = samp(g, gw, gh, x / cell - .5, y / cell - .5); return o;
   }
   const samp = (V, W, H, x, y) => { x = Math.max(0, Math.min(W - 1.01, x)); y = Math.max(0, Math.min(H - 1.01, y)); const a = x | 0, b = y | 0, f = x - a, g = y - b, i = b * W + a; return (V[i] * (1 - f) + V[i + 1] * f) * (1 - g) + (V[i + W] * (1 - f) + V[i + W + 1] * f) * g; };
   // grey dilation (sign 1) or erosion (-1), square of 2r+1
@@ -54,16 +65,33 @@ function engine() {
     const n = up.length, ar = new Int32Array(n), first = new Int32Array(n), rt = new Int32Array(n); for (let i = 1; i < n; i++) rt[i] = root(i);
     const bx = new Int32Array(n).fill(1e9), by = new Int32Array(n), cx = new Int32Array(n);
     for (let y = 1; y < H - 1; y++) for (let x = 1, i = y * W + 1; x < W - 1; x++, i++) if (L[i]) { const r = L[i] = rt[L[i]]; if (!ar[r]++) first[r] = i; if (x < bx[r]) bx[r] = x; if (x > cx[r]) cx[r] = x; by[r] = y; }
-    const out = []; for (let i = 1; i < n; i++) if (rt[i] === i && ar[i] >= amin && ar[i] <= amax) { const w = cx[i] - bx[i] + 1, h = by[i] - (first[i] / W | 0) + 1; if (w * h < ar[i] * 3.2 && Math.max(w, h) < 2.1 * Math.sqrt(ar[i]) && bx[i] > 2 && cx[i] < W - 3) out.push({ id: i, a: ar[i], first: first[i] }); }
+    const out = []; for (let i = 1; i < n; i++) if (rt[i] === i && ar[i] >= amin && ar[i] <= amax) { const w = cx[i] - bx[i] + 1, h = by[i] - (first[i] / W | 0) + 1; if (bx[i] > 2 && cx[i] < W - 3) out.push({ id: i, a: ar[i], first: first[i], box: [bx[i], first[i] / W | 0, cx[i], by[i]], slim: w * h >= ar[i] * 3.2 || Math.max(w, h) >= 2.1 * Math.sqrt(ar[i]) }); }
     return { L, out };
   }
   const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
-  function outline(V, L, W, id, first, t) { // walk along the border between inside and outside, at sub-pixel positions
-    let x = first % W, y = first / W | 0, s = 0; const x0 = x, y0 = y, o = []; let n = 0;
-    do { const i = y * W + x, v = V[i], u = V[i + DY[s] * W + DX[s]], f = u > v ? Math.max(.05, Math.min(.95, (t - v) / (u - v))) : .5; o.push([x + DX[s] * f, y + DY[s] * f]);
+  function outline(V, L, W, id, first, t, s = 0, seen) { // walk along the border between inside and outside, at sub-pixel positions
+    let x = first % W, y = first / W | 0; const x0 = x, y0 = y, s0 = s, o = []; let n = 0;
+    do { if (s === 2 && seen) seen.add(y * W + x); const i = y * W + x, v = V[i], u = V[i + DY[s] * W + DX[s]], f = u > v ? Math.max(.05, Math.min(.95, (t - v) / (u - v))) : .5; o.push([x + DX[s] * f, y + DY[s] * f]);
       const e = (s + 1) % 4, X = x + DX[e], Y = y + DY[e]; if (L[Y * W + X] !== id) s = e; else if (L[(Y + DY[s]) * W + X + DX[s]] === id) { x = X + DX[s]; y = Y + DY[s]; s = (s + 3) % 4; } else { x = X; y = Y; }
-    } while ((x !== x0 || y !== y0 || s !== 0) && ++n < 6000);
+    } while ((x !== x0 || y !== y0 || s !== s0) && ++n < 20000);
     return o;
+  }
+  // Pieces that touch are one blob. Walks along its edge (holes too) and jumps across narrow places between two inward corners.
+  // Every round trip that is as large as one piece is a candidate; shape() decides.
+  function cuts(V, L, W, k, t, len, had) { // had: good pieces found already, not looked for again
+    const loops = [], seen = new Set(), [x0, y0, x1, y1] = k.box; loops.push(outline(V, L, W, k.id, k.first, t, 0, seen));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * W + x; if (L[i] === k.id && L[i + W] !== k.id && !seen.has(i)) loops.push(outline(V, L, W, k.id, i, t, 2, seen)); }
+    const near = had.filter(h => h.x > x0 && h.x < x1 && h.y > y0 && h.y < y1), step = len / 26, st = 3, P = [], R = []; // R: inward corners; own: edge of a piece that is known already
+    for (const l of loops) { if (l.length < 12) continue; const n = Math.max(8, Math.round(resample(l, 8).len / step)), p = smooth(resample(l, n), 1), at = P.length, b = p.map((q, i) => { const a = p[(i + n - st) % n], c = p[(i + st) % n], u = [q[0] - a[0], q[1] - a[1]], v = [c[0] - q[0], c[1] - q[1]]; return Math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]) * 57.3; });
+      p.forEach((q, i) => { const own = near.some(h => hyp(h.x - q[0], h.y - q[1]) < len * .42); P.push({ x: q[0], y: q[1], at, n, i, own }); if (own || b[i] > -28) return; for (let j = -3; j <= 3; j++) { const e = b[(i + j + n) % n]; if (e < b[i] || (e === b[i] && j < 0)) return; } R.push(at + i); }); }
+    const jump = new Map(); for (const a of R) for (const b of R) { if (a === b) continue; const p = P[a], q = P[b], d = hyp(p.x - q.x, p.y - q.y); if (d > len * .55) continue; if (p.at === q.at) { const s = Math.abs(p.i - q.i); if (Math.min(s, p.n - s) * step < len * 1.25) continue; }
+      let ok = 0; for (let j = 1; j < 8; j++) ok += L[Math.round(p.y + (q.y - p.y) * j / 8) * W + Math.round(p.x + (q.x - p.x) * j / 8)] === k.id; if (ok < 6) continue; if (!jump.has(a)) jump.set(a, []); jump.get(a).push([b, d]); }
+    const out = [], done = new Set(), far = 7.6 * len / step; let work = 0; for (const l of jump.values()) { l.sort((a, b) => a[1] - b[1]); l.length = Math.min(l.length, 4); }
+    for (const [from, l] of jump) for (const [b] of l) { // start right after a jump, come back to where it began
+      const go = (i, path, n) => { if (++work > 5000) return; let j = i; const add = []; for (;;) { add.push(j); if (P[j].own || path.length + add.length > far) return; if (j === from && path.length + add.length > 60) { const key = [...n].sort((x, y) => x - y).join(); if (!done.has(key)) { done.add(key); const p = path.concat(add).map(i => [P[i].x, P[i].y]), a = area4(p) / len / len; if (a < .75 || a > 1.9) return; let x = 0, y = 0; for (const q of p) { x += q[0] / p.length; y += q[1] / p.length; } if (!had.some(h => hyp(h.x - x, h.y - y) < len * .4)) out.push(p); } return; }
+        if (j !== i && n.length < 5 && jump.has(j)) for (const [c] of jump.get(j)) if (!n.includes(c)) go(c, path.concat(add), [...n, j, c]);
+        const q = P[j]; j = q.at + (q.i + 1) % q.n; if (j === i) return; } }; go(b, [], [from, b]); }
+    return out;
   }
   function resample(line, n = NP) { const m = line.length, cum = [0]; for (let i = 1; i <= m; i++) cum.push(cum[i - 1] + dist(line[i % m], line[i - 1])); const o = []; for (let i = 0, j = 0; i < n; i++) { const t = cum[m] * i / n; while (cum[j + 1] < t) j++; const a = line[j], b = line[(j + 1) % m], f = (t - cum[j]) / (cum[j + 1] - cum[j] || 1); o.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); } o.len = cum[m]; return o; }
   const smooth = (p, k) => { let o = p; for (; k--;) { const n = o.length; o = o.map((q, i) => [0, 1].map(e => (o[(i + n - 1) % n][e] + 2 * q[e] + o[(i + 1) % n][e]) / 4)); } o.len = p.len; return o; };
@@ -91,14 +119,21 @@ function engine() {
   }
   function widen(line, d) { const p = smooth(resample(line), 1), n = p.length; return p.map((q, i) => { const a = p[(i + n - 2) % n], b = p[(i + 2) % n], u = b[0] - a[0], v = b[1] - a[1], l = hyp(u, v) || 1; return [q[0] + v / l * d, q[1] - u / l * d]; }); }
   // The signals: [picture to threshold, from, to, step, grown by]. seam = warmth plus thin dark lines, so touching pieces separate.
-  const KINDS = ['seam', 'seamgrow', 'bright', 'both', 'dark', 'darkgrow'];
-  function detect(img, kinds) { // -> outlines that look like pieces, several per piece
+  // shade, tone: for dark pieces under a lamp. The light makes them grey, only their shadows are black. So a pixel much darker than the
+  // pieces around it is shadow, not piece. shade uses warmth only, tone also brightness, which is sharper than colour in a JPEG.
+  const KINDS = ['seam', 'seamgrow', 'bright', 'both', 'dark', 'darkgrow', 'shade', 'tone'];
+  // Second round: found = everything the first round found. Only blobs that aren't explained by it are cut apart.
+  function detect(img, kinds, found) { // -> outlines that look like pieces, several per piece
     const { N, B, W, H } = fields(img), n = W * H, mix = f => { const o = new Uint8ClampedArray(n); for (let i = 0; i < n; i++) o[i] = f(i); return o; }, out = [];
     const need = k => kinds.includes(k), close = (need('seam') || need('seamgrow')) && minmax(minmax(B, W, H, 2, 1), W, H, 2, -1), open = need('darkgrow') && minmax(minmax(B, W, H, 2, -1), W, H, 2, 1), seam = close && mix(i => N[i] + 3 * (close[i] - B[i]));
-    const run = (V, a, b, step, grow) => { for (let t = a; t <= b; t += step) { const { L, out: c } = comps(V, W, H, t, 24 * 24, (W / 7) ** 2); for (const k of c) { let line = outline(V, L, W, k.id, k.first, t); if (grow) line = widen(line, grow); const s = shape(line); if (s && s.e < 3.2) out.push({ e: s.e, quad: s.quad, I: s.I, S: s.S, x: s.cx, y: s.cy, line: resample(line).map(p => [p[0], p[1]]) }); } } };
+    const len = found && med(found.map(c => c.S)), had = found && pick([...found], len).filter(c => c.e < 2.6), add = (line, grow, more, limit = 3.2) => { if (grow) line = widen(line, grow); const s = shape(line); if (s && s.e + more < limit) out.push({ e: s.e + more, quad: s.quad, I: s.I, S: s.S, x: s.cx, y: s.cy, line: resample(line).map(p => [p[0], p[1]]) }); };
+    const run = (V, a, b, step, grow, limit) => { for (let t = a + (found ? step : 0); t <= b; t += found ? step * 3 : step) { const { L, out: c } = comps(V, W, H, t, 24 * 24, found ? len * len * 25 : (W / 7) ** 2); for (const k of c) if (!found) { if (!k.slim) add(outline(V, L, W, k.id, k.first, t), grow, 0, limit); }
+      else if (k.a > len * len * 1.3 && k.a > len * len * 1.15 * had.filter(p => p.x > 0 && L[Math.round(p.y) * W + Math.round(p.x)] === k.id).length + len * len * .6) for (const l of cuts(V, L, W, k, t, len, had)) { const n = out.length; add(l, grow, .3, limit); const c = out[n]; if (c && c.e < 2.3 && c.S > len * .8 && c.S < len * 1.25) had.push(c); } } };
     if (need('seam')) run(seam, 56, 170, 6); if (need('seamgrow')) run(minmax(seam, W, H, 1, 1), 68, 180, 8, 1);
     if (need('bright')) run(mix(i => 255 - B[i]), 38, 174, 8); if (need('both')) run(mix(i => Math.max(N[i] + 40, 255 - B[i])), 92, 204, 8);
     if (need('dark')) run(B, 38, 166, 8); if (need('darkgrow')) run(minmax(mix(i => B[i] + 2 * (B[i] - open[i])), W, H, 1, 1), 45, 135, 6, 1);
+    if (need('shade') || need('tone')) { const cell = Math.round(W / 45), P = typical(B, W, H, cell, i => N[i] < 125 && B[i] < 160), Q = typical(B, W, H, cell, i => N[i] > 160 && N[i] < 205), shadow = (i, f) => P[i] ? 5 * Math.max(0, P[i] * f - B[i]) : 0, bright = i => P[i] && Q[i] - P[i] > 24 ? 85 + 85 * Math.min(1.2, Math.max(-.2, (B[i] - P[i]) / (Q[i] - P[i]))) : N[i];
+      if (need('shade')) run(mix(i => N[i] + shadow(i, .68)), 70, 150, 8, 0, 4.5); if (need('tone')) run(mix(i => (N[i] + bright(i)) / 2 + shadow(i, .8)), 78, 158, 8, 0, 4.5); }
     return out;
   }
   // Best outline per place
@@ -122,10 +157,13 @@ function engine() {
   }
   function border(C) { const { N, B, W, H } = C; let best = null; for (const tN of [100, 115, 130, 140]) for (const tB of [0, 60, 80, 95]) { const M = new Uint8Array(W * H); for (let i = 0; i < M.length; i++) M[i] = N[i] < tN || B[i] < tB ? 1 : 0; const { L, c } = label(M, W, H); for (const k of c) if ((k.x1 - k.x0) * (k.y1 - k.y0) > W * H * .15 && k.x0 > 1 && k.x1 < W - 2) { const r = quadOf(L, k, W, H); if (r && (!best || r.sup > best.sup)) best = { ...r, tN, tB }; } } return best; }
   const fill = (m, W, H, poly, v, only) => { let y0 = 1e9, y1 = 0; for (const q of poly) { y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); } for (let y = Math.max(0, Math.ceil(y0)); y <= Math.min(H - 1, y1); y++) { const xs = []; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if ((poly[i][1] > y) !== (poly[j][1] > y)) xs.push((poly[j][0] - poly[i][0]) * (y - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]); xs.sort((a, b) => a - b); for (let i = 0; i + 1 < xs.length; i += 2) for (let x = Math.max(0, Math.ceil(xs[i])); x <= Math.min(W - 1, xs[i + 1]); x++) if (only == null || m[y * W + x] === only) m[y * W + x] = v; } };
+  const hull = P => { P = [...P].sort((a, b) => a[0] - b[0] || a[1] - b[1]); const half = Q => { const o = []; for (const p of Q) { while (o.length > 1 && (o[o.length - 1][0] - o[o.length - 2][0]) * (p[1] - o[o.length - 2][1]) - (o[o.length - 1][1] - o[o.length - 2][1]) * (p[0] - o[o.length - 2][0]) <= 0) o.pop(); o.push(p); } return o.slice(0, -1); }; return [...half(P), ...half([...P].reverse())]; };
   // 0 bare board, 1 finished puzzle, 2 loose piece, 3 outside or unclear
   function layout(C, quad, pieces, len) {
     const { N, B, W, H } = C, fg = new Uint8Array(W * H), map = new Uint8Array(W * H).fill(3), axis = Math.atan2(quad[1][1] - quad[0][1], quad[1][0] - quad[0][0]);
-    for (let i = 0; i < fg.length; i++) fg[i] = N[i] < 118 || (N[i] < 150 && B[i] < 75) ? 1 : 0; fill(map, W, H, quad, 0); for (let i = 0; i < fg.length; i++) if (map[i] === 3) fg[i] = 0;
+    for (let i = 0; i < fg.length; i++) fg[i] = N[i] < 118 || (N[i] < 150 && B[i] < 75) ? 1 : 0;
+    // the shadow at the neck of a dark knob has no colour and would cut the knob off
+    const r = Math.max(2, Math.round(len * .06)), joined = minmax(minmax(fg, W, H, r, 1), W, H, r, -1); for (let i = 0; i < fg.length; i++) if (joined[i] && B[i] < 80) fg[i] = 1; fill(map, W, H, quad, 0); for (let i = 0; i < fg.length; i++) if (map[i] === 3) fg[i] = 0;
     const { L, c } = label(fg, W, H), ring = c.reduce((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) > (a.x1 - a.x0) * (a.y1 - a.y0) ? b : a).n;
     for (const p of pieces) { const q = p.quad; let cs = 0, sn = 0; for (let i = 0; i < 4; i++) { const a = Math.atan2(q[(i + 1) % 4][1] - q[i][1], q[(i + 1) % 4][0] - q[i][0]) * 4; cs += Math.cos(a - axis * 4); sn += Math.sin(a - axis * 4); } p.turn = Math.atan2(sn, cs) / 4 * 57.3; const id = L[Math.round(p.y) * W + Math.round(p.x)]; p.joined = id === ring; p.fixed = p.hole || (p.joined && Math.abs(p.turn) < 5); }
     for (let i = 0; i < fg.length; i++) if (fg[i]) map[i] = L[i] === ring ? 1 : 3;
@@ -142,9 +180,17 @@ function engine() {
     for (const [V, noise] of [[N, 9], [B, 12]]) { const i = (samp(V, W, H, x - nx * r, y - ny * r) + samp(V, W, H, x - nx * r * 1.3, y - ny * r * 1.3)) / 2, o = (samp(V, W, H, x + nx * r, y + ny * r) + samp(V, W, H, x + nx * r * 1.3, y + ny * r * 1.3)) / 2, c = (o - i) / noise; if (V === B && o < i) continue; // brighter piece: its dark outline shifts the edge, colour is safer
       if (Math.abs(c) < 3.5 || (best && Math.abs(c) <= best.c * 1.3)) continue; const m = (i + o) / 2; let hit = null; for (let s = 0; s <= r && hit == null; s += .35) for (const t of s ? [s, -s] : [0]) { const a = samp(V, W, H, x + nx * t, y + ny * t) - m, b = samp(V, W, H, x + nx * (t + .35), y + ny * (t + .35)) - m; if ((a < 0) !== (b < 0) && (b > a) === (o > i)) { hit = t + .35 * a / (a - b); break; } } if (hit != null) best = { d: hit, c: Math.abs(c) }; }
     return best; }
+  // Dark pieces need another way to find the edge: their colour is only noise and their shadow is as dark as they are, so the normal
+  // sharpening pulls knobs and corners out of place.
+  const darker = (C, p) => { const n = p.length, x = p.reduce((a, q) => a + q[0] / n, 0), y = p.reduce((a, q) => a + q[1] / n, 0), ring = f => med(p.filter((_, i) => i % 6 === 0).map(q => samp(C.B, C.W, C.H, x + (q[0] - x) * f, y + (q[1] - y) * f))); return ring(.55) < ring(1.22) - 22 && ring(.55) < 135; };
+  // The edge of a dark piece: where its grey turns into bare board, or into its own black shadow. tones() gives both typical brightnesses.
+  const tones = C => C.P || Object.assign(C, (cell => ({ P: typical(C.B, C.W, C.H, cell, i => C.N[i] < 125 && C.B[i] < 160), Q: typical(C.B, C.W, C.H, cell, i => C.N[i] > 160 && C.N[i] < 205) }))(Math.round(C.W / 45))).P;
+  function refineDark(C, x, y, nx, ny, len) {
+    const { N, B, W, H } = C, P = tones(C), i = Math.round(y) * W + Math.round(x), p = P[i], q = C.Q[i]; if (!p || q - p < 25) return null; const r = Math.max(2.2, len * .1), w = Math.max(0, Math.min(.5, (100 - q + p) / 60)), v = s => { const X = x + nx * s, Y = y + ny * s, b = samp(B, W, H, X, Y), t = 85 + 85 * Math.min(1.2, Math.max(-.2, (b - p) / (q - p))); return w * Math.min(200, samp(N, W, H, X, Y)) + (1 - w) * t + 5 * Math.max(0, p * .75 - b) - 125; };
+    for (let s = 0; s <= r; s += .25) for (const t of s ? [s, -s] : [0]) { const a = v(t), b = v(t + .25); if (a < 0 && b >= 0) return { d: t + .25 * a / (a - b), c: 9 }; } return null; }
   function exact(C, line, len) { // sharpened outline
-    let p = smooth(resample(line), 1); const n = p.length, nor = p.map((_, i) => { const a = p[(i + n - 2) % n], b = p[(i + 2) % n], u = b[0] - a[0], v = b[1] - a[1], l = hyp(u, v) || 1; return [v / l, -u / l]; }), d = p.map((q, i) => refine(C, q[0], q[1], nor[i][0], nor[i][1], len)); const known = d.filter(v => v).map(v => v.d).sort((a, b) => a - b), med = known.length > 20 ? known[known.length >> 1] : 0;
-    let s = d.map(v => v ? v.d : med); s = s.map((_, i) => { const w = [-2, -1, 0, 1, 2].map(k => s[(i + k + n) % n]).sort((a, b) => a - b); return w[2]; }); s = s.map((_, i) => (s[(i + n - 1) % n] + 2 * s[i] + s[(i + 1) % n]) / 4); return { line: p.map((q, i) => [q[0] + nor[i][0] * s[i], q[1] + nor[i][1] * s[i]]), sure: known.length / n }; }
+    let p = smooth(resample(line), 1); const dark = darker(C, p), n = p.length, nor = p.map((_, i) => { const a = p[(i + n - 2) % n], b = p[(i + 2) % n], u = b[0] - a[0], v = b[1] - a[1], l = hyp(u, v) || 1; return [v / l, -u / l]; }), d = p.map((q, i) => (dark ? refineDark : refine)(C, q[0], q[1], nor[i][0], nor[i][1], len)); const known = d.filter(v => v).map(v => v.d).sort((a, b) => a - b), med = known.length > 20 ? known[known.length >> 1] : 0;
+    let s = d.map(v => v ? v.d : med); s = s.map((_, i) => { const w = [-2, -1, 0, 1, 2].map(k => s[(i + k + n) % n]).sort((a, b) => a - b); return w[2]; }); s = s.map((_, i) => (s[(i + n - 1) % n] + 2 * s[i] + s[(i + 1) % n]) / 4); return { line: p.map((q, i) => [q[0] + nor[i][0] * s[i], q[1] + nor[i][1] * s[i]]), sure: known.length / n, dark }; }
   function sdf(line) { // distance to a closed outline, on a grid, > 0 outside
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const p of line) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } const pad = .3; x0 -= pad; y0 -= pad; x1 += pad; y1 += pad; const w = Math.ceil((x1 - x0) * GRID) + 1, h = Math.ceil((y1 - y0) * GRID) + 1, n = line.length, id = new Int16Array(w * h).fill(-1), dd = new Float32Array(w * h).fill(1e9);
     const d2 = (x, y, i) => { const a = line[i], b = line[(i + 1) % n], c = line[(i + n - 1) % n], seg = (p, q) => { const X = q[0] - p[0], Y = q[1] - p[1], t = Math.max(0, Math.min(1, ((x - p[0]) * X + (y - p[1]) * Y) / (X * X + Y * Y || 1e-12))); return (x - p[0] - t * X) ** 2 + (y - p[1] - t * Y) ** 2; }; return Math.min(seg(a, b), seg(c, a)); };
@@ -158,17 +204,17 @@ function engine() {
   function model(p, line, T, LEN, cam) {
     let o = line.map(q => ap(T, q[0], q[1])), Q = p.quad.map(q => ap(T, q[0] * p.S + p.x, q[1] * p.S + p.y)); let cx = 0, cy = 0; for (const q of Q) { cx += q[0] / 4; cy += q[1] / 4; } const v = [(cx - cam.x) / cam.z, (cy - cam.y) / cam.z], f = q => [(q[0] - cx) / LEN, (q[1] - cy) / LEN]; o = o.map(f); Q = Q.map(f); const S = sdf(o); shave(S, v[0] * TAU, v[1] * TAU); return finish({ S, o, Q, I: p.I, v, c: [cx, cy] }); }
   // The control: a mirrored piece can never fit, so its scores show what chance looks like
-  function mirrored(m) { const { S } = m, d = new Float32Array(S.d.length), n = m.o.length; for (let y = 0; y < S.h; y++) for (let x = 0; x < S.w; x++) d[y * S.w + x] = S.d[y * S.w + S.w - 1 - x]; const f = q => [-q[0], q[1]], r = finish({ S: { ...S, d, x0: -(S.x0 + (S.w - 1) / GRID) }, o: m.o.map(f).reverse(), Q: m.Q.map(f).reverse(), I: m.I.map(i => n - 1 - i).reverse(), v: [-m.v[0], m.v[1]], c: m.c }); r.strip = [...m.strip].reverse(); r.sg = m.sg; return r; }
+  function mirrored(m) { const { S } = m, d = new Float32Array(S.d.length), n = m.o.length; for (let y = 0; y < S.h; y++) for (let x = 0; x < S.w; x++) d[y * S.w + x] = S.d[y * S.w + S.w - 1 - x]; const f = q => [-q[0], q[1]], r = finish({ S: { ...S, d, x0: -(S.x0 + (S.w - 1) / GRID) }, o: m.o.map(f).reverse(), Q: m.Q.map(f).reverse(), I: m.I.map(i => n - 1 - i).reverse(), v: [-m.v[0], m.v[1]], c: m.c }); r.strip = [...m.strip].reverse(); r.sg = m.sg; r.grain = { t: -m.grain.t, k: m.grain.k }; r.rough = m.rough; return r; }
   function finish(m) { const { S, o, Q, I } = m, sides = Q.map((a, i) => { const b = Q[(i + 1) % 4], l = dist(a, b), ux = (b[0] - a[0]) / l, uy = (b[1] - a[1]) / l; let pk = 0; const m0 = I[i], cnt = (I[(i + 1) % 4] - m0 + o.length) % o.length, near = [...Array(cnt + 1).keys()].map(k => o[(m0 + k) % o.length]).map(q => { const X = q[0] - a[0], Y = q[1] - a[1], t = X * ux + Y * uy, h = X * uy - Y * ux; return [q, t / l, h]; }); for (const e of near) if (Math.abs(e[2]) > Math.abs(pk)) pk = e[2]; const hd = near.filter(e => e[2] * pk > 0 && Math.abs(e[2]) > Math.abs(pk) * .45); let hx = 0, hy = 0; for (const e of hd) { hx += e[0][0] / hd.length; hy += e[0][1] / hd.length; } return { x: a[0], y: a[1], ux, uy, l, pk, hx, hy, kind: Math.abs(pk) < .09 ? 0 : Math.sign(pk) }; });
     sides.forEach((e, i) => { const n = o.length, a = I[i], b = I[(i + 1) % 4], lat = (k0, dir) => { let t = 0, w = 0, d = []; for (let k = 1; k < 26; k++) { const q = o[(k0 + dir * k + n * 2) % n], X = q[0] - e.x, Y = q[1] - e.y, h = X * e.uy - Y * e.ux; if (h < -.05 && h > -.2) d.push([X * e.ux + Y * e.uy, h]); } if (d.length < 3) return null; let sh = 0, st = 0, shh = 0, sht = 0; for (const [u, h] of d) { sh += h; st += u; shh += h * h; sht += h * u; } const m = d.length, sl = Math.max(-.2, Math.min(.2, (m * sht - sh * st) / (m * shh - sh * sh || 1e-9))); return { t: (st - sl * sh) / m, sl }; }; e.j0 = lat(a, -1); e.j1 = lat(b, 1); });
     const ins = []; for (let y = 0; y < S.h; y += 4) for (let x = 0; x < S.w; x += 4) if (S.d[y * S.w + x] < -.04) ins.push([x / GRID + S.x0, y / GRID + S.y0]); let c = 0, s = 0; for (const e of sides) { const a = Math.atan2(e.uy, e.ux) * 4; c += Math.cos(a); s += Math.sin(a); } return { ...m, sides, ins, phi: Math.atan2(s, c) / 4 }; }
 
   // ---------- matching ----------
   // Outline of the finished part next to bare board, in piece widths on the board
-  function rim(F, k, map, W, H, T, LEN, len) { // map is small, F are the sharp pictures, k times larger
+  function rim(F, k, map, W, H, T, LEN, len, ox = 0, oy = 0) { // map is small (or a part of it, from ox, oy), F are the sharp pictures, k times larger
     const big = new Uint8Array(W * H); for (let i = 0; i < big.length; i++) big[i] = map[i] === 0 ? 1 : 0; const { L, c } = label(big, W, H), ok = new Set(c.filter(k => k.a > len * len * .35).map(k => k.n)), bl = new Float32Array(W * H); // smoothed mask for normals
     for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) { let s = 0; for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) s += map[(y + v) * W + x + u] === 1; bl[y * W + x] = s; }
-    const out = []; for (let y = 3; y < H - 3; y++) for (let x = 3; x < W - 3; x++) { const i = y * W + x; if (map[i] !== 1) continue; for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const j = i + v * W + u; if (map[j] !== 0 || !ok.has(L[j])) continue; let nx = bl[i - 1] - bl[i + 1] + bl[j - 1] - bl[j + 1], ny = bl[i - W] - bl[i + W] + bl[j - W] - bl[j + W]; const l = hyp(nx, ny); if (!l) continue; nx /= l; ny /= l; const px = x + u / 2, py = y + v / 2, hx = (px + .5) * k - .5, hy = (py + .5) * k - .5, r = refine(F, hx, hy, nx, ny, len * k), X = hx + nx * (r ? r.d : 0), Y = hy + ny * (r ? r.d : 0), p = ap(T, X, Y), q = ap(T, X + nx, Y + ny), m = hyp(q[0] - p[0], q[1] - p[1]); out.push({ x: p[0] / LEN, y: p[1] / LEN, nx: (q[0] - p[0]) / m, ny: (q[1] - p[1]) / m, ok: !!r }); } } return out; }
+    const out = []; for (let y = 3; y < H - 3; y++) for (let x = 3; x < W - 3; x++) { const i = y * W + x; if (map[i] !== 1) continue; for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const j = i + v * W + u; if (map[j] !== 0 || !ok.has(L[j])) continue; let nx = bl[i - 1] - bl[i + 1] + bl[j - 1] - bl[j + 1], ny = bl[i - W] - bl[i + W] + bl[j - W] - bl[j + W]; const l = hyp(nx, ny); if (!l) continue; nx /= l; ny /= l; const px = x + ox + u / 2, py = y + oy + v / 2, hx = (px + .5) * k - .5, hy = (py + .5) * k - .5, r = (samp(F.B, F.W, F.H, hx - nx * len * k * .12, hy - ny * len * k * .12) < Math.min(135, samp(F.B, F.W, F.H, hx + nx * len * k * .17, hy + ny * len * k * .17) - 22) ? refineDark : refine)(F, hx, hy, nx, ny, len * k), X = hx + nx * (r ? r.d : 0), Y = hy + ny * (r ? r.d : 0), p = ap(T, X, Y), q = ap(T, X + nx, Y + ny), m = hyp(q[0] - p[0], q[1] - p[1]); out.push({ x: p[0] / LEN, y: p[1] / LEN, nx: (q[0] - p[0]) / m, ny: (q[1] - p[1]) / m, ok: !!r }); } } return out; }
   // Try every piece at every open knob. Returns placements with their fit.
   function place(models, anchors, opt) {
     const { pts: R, map, w: mw, k: mk, T, LEN, cam, dens } = puz;
@@ -216,22 +262,47 @@ function engine() {
         for (let k = w; k < f.length - w; k++) { const l = k1[k - w], q = k1[k + w]; let v = 0; if (l > .8 && q > .8) v = ((f[k - w] + f[k + w]) / 2 - f[k]) / 7; else if (Math.min(l, q) < .25 && Math.max(l, q) > .75) v = Math.abs(g[k + 1] - g[k - 1]) / 9; us.push(v); if (v > 0 && (!best || v > best.v)) best = { v, u: (k - w - n) * step }; } }
       if (!best) continue; const o = us.filter(v => v > 0).sort((a, b) => a - b), bg = o[o.length >> 1] || 0; if (best.v > 1 && best.v > bg * 2.5) out.push({ i, u: best.u, v: best.v }); } }
     return out; }
-  // Colours with uneven light taken out. Only brightness is evened out, using bare board nearby: the board's own colour
-  // says little about the colour of the light (brown has almost no blue). bare(i) says which pixels are board.
-  function light(img, bare) {
-    const { data: d, w: W, h: H } = img, cell = Math.round(W / 50), gw = Math.ceil(W / cell), gh = Math.ceil(H / cell), g = [...Array(gw * gh)].map(() => []); for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) { const i = y * W + x; if (bare(i)) g[(y / cell | 0) * gw + (x / cell | 0)].push(.3 * d[i * 4] + .59 * d[i * 4 + 1] + .11 * d[i * 4 + 2]); }
-    let v = g.map(c => c.length > cell * cell * .03 ? c.sort((x, y) => x - y)[c.length * .6 | 0] : 0); const known = v.filter(Boolean), mid = known.length ? med(known) : 0; if (known.length < 4) return Object.assign((x, y, r) => patch(d, W, H, x, y, r).map(t => t / 255), { at: () => 1 });
-    for (let it = 0; it < 80 && v.some(c => !c); it++) v = v.map((c, i) => { if (c) return c; const x = i % gw, y = i / gw | 0; let s = 0, m = 0; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + a, Y = y + b, q = X >= 0 && Y >= 0 && X < gw && Y < gh && v[Y * gw + X]; if (q) { m++; s += q; } } return m ? s / m : 0; });
-    for (let it = 0; it < 2; it++) v = v.map((c, i) => { const x = i % gw, y = i / gw | 0; let s = 0, m = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue; m++; s += v[Y * gw + X]; } return s / m; });
-    const G = Float32Array.from(v, c => Math.max(.6, Math.min(1.7, mid / (c || mid)))); const at = (x, y) => samp(G, gw, gh, x / cell - .5, y / cell - .5); return Object.assign((x, y, r) => { const k = at(x, y) / 255; return patch(d, W, H, x, y, r).map(t => t * k); }, { at });
+  // Where a finished neighbour ends and bare board follows, the piece's side must end too. How much too long (+) or too short (-) the
+  // piece is there, in piece widths. Side lengths differ by 6% from piece to piece and are measured to 2%: one of the best clues.
+  function ends(m, r) {
+    const { map, w: mw, k: mk, iT, LEN } = puz, c = Math.cos(r.th), s = Math.sin(r.th), sc = Math.exp(r.P[3]), out = [], see = (x, y) => { const p = ap(iT, ((x * c - y * s) * sc + r.x) * LEN, ((x * s + y * c) * sc + r.y) * LEN); return map[Math.round((p[1] + .5) / mk - .5) * mw + Math.round((p[0] + .5) / mk - .5)]; };
+    for (let i = 0; i < 4; i++) if (r.seen[i] > .45) { const e = m.sides[i]; for (const [t0, d] of [[0, -1], [e.l, 1]]) {
+      const v = [], n = 18; for (let j = -n; j <= n; j++) { let q = 0; const t = t0 + d * j * .02; for (const h of [.07, .1, .13, .16]) { const b = see(e.x + e.ux * t + e.uy * h, e.y + e.uy * t - e.ux * h); q += b === 1 ? .25 : b === 0 ? -.25 : 0; } v.push(q); }
+      let best = null; for (let j = 3; j < v.length - 3; j++) { const a = (v[j - 1] + v[j - 2] + v[j - 3]) / 3, b = (v[j + 1] + v[j + 2] + v[j + 3]) / 3; if (a > .6 && b < -.6 && (!best || a - b > best.g)) best = { g: a - b, u: (n - j) * .02 }; } if (best) out.push(best.u); } }
+    return out; }
+  // Direction of the brush streaks in the middle of a piece (or of a place on the puzzle), and how clear they are (0 to 1). The same piece
+  // gives the same direction within 5 degrees in two photos. x, y in piece widths on the board; toPhoto turns them into pixels of C.
+  function grain(C, x, y, px, toPhoto) {
+    const st = Math.max(1 / px, .02), R = .25, at = (u, v) => { const q = toPhoto(x + u, y + v); return samp(C.B, C.W, C.H, q[0], q[1]); }; let a = 0, b = 0, c = 0;
+    for (let v = -R; v <= R; v += st) for (let u = -R; u <= R; u += st) { if (u * u + v * v > R * R) continue; const gx = at(u + st, v) - at(u - st, v), gy = at(u, v + st) - at(u, v - st); a += gx * gx; b += gx * gy; c += gy * gy; }
+    return { t: Math.atan2(2 * b, a - c) / 2 + Math.PI / 2, k: hyp(a - c, 2 * b) / (a + c + 1e-9) }; }
+  // Do the streaks run on into the finished neighbours? Neighbours with clear streaks agree within 15 degrees in 7 of 10 cases.
+  function streaks(m, r) {
+    if (m.grain.k < .25) return 0; const { map, w: mw, k: mk, iT, LEN, C, len } = puz, c = Math.cos(r.th), s = Math.sin(r.th), low = (x, y) => ap(iT, x * LEN, y * LEN).map(v => (v + .5) / mk - .5); let sum = 0, n = 0;
+    m.sides.forEach((e, i) => { if (!(r.seen[i] > .55)) return; const hx = e.x + e.ux * e.l / 2 + e.uy * .5, hy = e.y + e.uy * e.l / 2 - e.ux * .5, x = hx * c - hy * s + r.x, y = hx * s + hy * c + r.y, key = Math.round(x * 16) * 65536 + Math.round(y * 16); let g = puz.grains.get(key);
+      if (!g) { let on = 0; for (let a = 0; a < 8; a++) { const q = low(x + .27 * Math.cos(a * .785), y + .27 * Math.sin(a * .785)); on += map[Math.round(q[1]) * mw + Math.round(q[0])] === 1; } puz.grains.set(key, g = on < 8 ? { k: 0 } : grain(C, x, y, len, low)); }
+      const w = Math.min(1, Math.max(0, (Math.min(g.k, m.grain.k) - .22) / .2)); if (!w) return; let d = (m.grain.t + r.th - g.t) % Math.PI; if (d < 0) d += Math.PI; d = Math.min(d, Math.PI - d) * 57.3; n++; sum += w * Math.log(4.2 * Math.exp(-d * d / 288) + .3); });
+    return n ? Math.max(-1.2, sum / Math.sqrt(n)) : 0; }
+  // Colours with uneven light taken out, 0 to 1. Where it is darker, a phone lowers red, green and blue by about the same amount
+  // and leaves the differences between them alone (measured on bare board and on pale pieces). So brightness is shifted, never
+  // multiplied: multiplying washed light blue out to white in bright places. Pieces change by about 80% of what the board changes.
+  // bare(i) says which pixels are board, len is the piece width in pixels. at(x, y) is the shift at a place.
+  function light(img, bare, len) {
+    const { data: d, w: W, h: H } = img, cell = Math.max(6, Math.round(len / 2)), gw = Math.ceil(W / cell), gh = Math.ceil(H / cell), g = [...Array(gw * gh)].map(() => []); for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) { const i = y * W + x; if (bare(i)) g[(y / cell | 0) * gw + (x / cell | 0)].push(.3 * d[i * 4] + .59 * d[i * 4 + 1] + .11 * d[i * 4 + 2]); }
+    // every cell takes the least blurred average that has enough board in it
+    const full = cell * cell / 4, v = g.map(c => c.length > 5 ? c.sort((x, y) => x - y)[c.length * .7 | 0] : 0), known = v.filter(Boolean), mid = known.length ? med(known) : 0, G = new Float32Array(gw * gh); let B = g.map((c, i) => v[i] ? c.length / full : 0), A = v.map((c, i) => c * B[i]), left = gw * gh;
+    if (known.length > 3) for (let it = 0; it < 90 && left; it++) { const blur = V => V.map((_, i) => { const x = i % gw, y = i / gw | 0; let s = 0, m = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue; m++; s += V[Y * gw + X]; } return s / m; }); A = blur(A); B = blur(B); left = 0; for (let i = 0; i < G.length; i++) if (!G[i]) { if (it > 0 && B[i] > (it < 6 ? .12 : 1e-6)) G[i] = A[i] / B[i]; else left++; } }
+    for (let i = 0; i < G.length; i++) G[i] = G[i] ? .8 * (mid - G[i]) / 255 : 0; const at = (x, y) => samp(G, gw, gh, x / cell - .5, y / cell - .5);
+    return Object.assign((x, y, r) => { const k = at(x, y); return patch(d, W, H, x, y, r).map(t => t / 255 + k); }, { at, mid: mid / 255 });
   }
   const patch = (d, W, H, x, y, r) => { const s = [0, 0, 0]; let m = 0; for (let b = -r; b <= r; b++) for (let a = -r; a <= r; a++) { const X = Math.round(x) + a, Y = Math.round(y) + b; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const j = (Y * W + X) * 4; m++; for (let k = 0; k < 3; k++) s[k] += d[j + k]; } return s.map(t => t / (m || 1)); };
-  const lab = c => { const f = t => t > .00886 ? Math.cbrt(t) : 7.787 * t + .138, l = c.map(v => Math.max(0, v) ** 2.2), x = f((.4124 * l[0] + .3576 * l[1] + .1805 * l[2]) / .95), y = f(.2126 * l[0] + .7152 * l[1] + .0722 * l[2]), z = f((.0193 * l[0] + .1192 * l[1] + .9505 * l[2]) / 1.089); return [116 * y - 16, 500 * (x - y), 200 * (y - z)]; };
+  // Brightness, red against green, yellow against blue, in percent of the full range. White has no hue, light blue is 6 to 10 lower in the third.
+  const tint = c => [30 * c[0] + 59 * c[1] + 11 * c[2], 100 * (c[0] - c[1]), 50 * (c[0] + c[1]) - 100 * c[2]];
   // Colours just inside a piece's outline, one per outline point
   function strip(li, line, len, depth) { const n = line.length; return line.map((q, i) => { const a = line[(i + n - 3) % n], b = line[(i + 3) % n], u = b[0] - a[0], v = b[1] - a[1], l = hyp(u, v) || 1; return li(q[0] - v / l * depth * len, q[1] + u / l * depth * len, 1); }); }
   // Difference between two rows of colours, averaged over stretches so noise and brush strokes cancel
   function differ(P, R, raw) { const n = P.length, m = Math.max(3, Math.round(n / 9)); for (let i = 0; i + 3 <= n; i += m) { const s = [0, 0, 0, 0, 0, 0]; let c = 0; for (let j = i; j < Math.min(n, i + m); j++) if (P[j] && R[j]) { c++; for (let k = 0; k < 3; k++) { s[k] += P[j][k]; s[k + 3] += R[j][k]; } } if (c > 2) raw.push([(s[0] - s[3]) / c, (s[1] - s[4]) / c, (s[2] - s[5]) / c]); } }
-  function colour(m, r, gain) { const { map, w: W, k: mk, iT, LEN, li } = puz, c = Math.cos(r.th), s = Math.sin(r.th), sc = Math.exp(r.P[3]), n = m.o.length, out = []; for (let i = 0; i < 4; i++) if (r.seen[i] > .55) { const A = [], R = [], a = m.I[i], k = (m.I[(i + 1) % 4] - a + n) % n; for (let j = 2; j < k - 1; j++) { const q = (a + j) % n, p = m.o[q], b0 = m.o[(q + n - 3) % n], b1 = m.o[(q + 3) % n], u = b1[0] - b0[0], v = b1[1] - b0[1], l = hyp(u, v) || 1, x = p[0] + v / l * .09, y = p[1] - u / l * .09, z = ap(iT, ((x * c - y * s) * sc + r.x) * LEN, ((x * s + y * c) * sc + r.y) * LEN), X = (z[0] + .5) / mk - .5, Y = (z[1] + .5) / mk - .5; if (map[Math.round(Y) * W + Math.round(X)] !== 1) continue; A.push(lab(m.strip[q].map((v, k) => v * gain[k]))); R.push(lab(li(X, Y, 1))); } if (A.length > 8) differ(A, R, out); } if (out.length < 2) return null; const mean = [0, 1, 2].map(k => out.reduce((a, d) => a + d[k], 0) / out.length); return { tone: mean, res: Math.sqrt(out.reduce((a, d) => a + .64 * (d[0] - mean[0]) ** 2 + (d[1] - mean[1]) ** 2 + (d[2] - mean[2]) ** 2, 0) / out.length) }; }
+  function colour(m, r, gain) { const { map, w: W, k: mk, iT, LEN, li } = puz, c = Math.cos(r.th), s = Math.sin(r.th), sc = Math.exp(r.P[3]), n = m.o.length, out = []; for (let i = 0; i < 4; i++) if (r.seen[i] > .55) { const A = [], R = [], a = m.I[i], k = (m.I[(i + 1) % 4] - a + n) % n; for (let j = 2; j < k - 1; j++) { const q = (a + j) % n, p = m.o[q], b0 = m.o[(q + n - 3) % n], b1 = m.o[(q + 3) % n], u = b1[0] - b0[0], v = b1[1] - b0[1], l = hyp(u, v) || 1, x = p[0] + v / l * .09, y = p[1] - u / l * .09, z = ap(iT, ((x * c - y * s) * sc + r.x) * LEN, ((x * s + y * c) * sc + r.y) * LEN), X = (z[0] + .5) / mk - .5, Y = (z[1] + .5) / mk - .5; if (map[Math.round(Y) * W + Math.round(X)] !== 1) continue; A.push(tint(m.strip[q].map((v, k) => v * gain[k]))); R.push(tint(li(X, Y, 1))); } if (A.length > 8) differ(A, R, out); } if (out.length < 2) return null; const mean = [0, 1, 2].map(k => out.reduce((a, d) => a + d[k], 0) / out.length); return { tone: mean, res: out.reduce((a, d) => a + d.reduce((e, v, k) => e + Math.min(9, ((v - mean[k]) / PATTERN[k]) ** 2), 0), 0) / out.length / 3 }; }
 
   // ---------- entry points ----------
   // A closed gap has the shape of a piece too, but it is filled with bare board. It still tells how big pieces are.
@@ -246,37 +317,90 @@ function engine() {
     } else for (const p of P) p.fixed = p.hole;
     const all = P.map(p => ({ ...p, ...(([x, y]) => ({ x, y }))(up([p.x, p.y])), S: p.S * k, line: p.line.map(up) })); if (!g) g = fromPieces(big.w, big.h, all, f);
     const size = p => Math.sqrt(area4(p.quad.map(q => ap(g.T, q[0] * p.S + p.x, q[1] * p.S + p.y)))), LEN = med(all.map(size)), loose = all.filter(p => !p.fixed && size(p) > LEN * .75 && size(p) < LEN * 1.3).sort((a, b) => Math.round((a.y - b.y) / len / k / .7) || a.x - b.x);
-    const board = Uint8Array.from(C.N, (v, i) => +(map ? map[i] === 0 : v > 165 && v < 205)), bl = label(board, small.w, small.h), wide = new Set(bl.c.filter(c => c.a > len * len * .5).map(c => c.n)), li = light(small, i => wide.has(bl.L[i])), low = p => p.map(v => (v + .5) / k - .5), models = loose.map(p => { const e = exact(F, p.line, len * k).line, m = model(p, e, g.T, LEN, g.cam); m.strip = strip(li, e.map(low), len, .1); m.sg = hyp(.012, .05 / Math.sqrt(all.length)); m.lit = li.at(...low([p.x, p.y])); p.pts = e; return m; });
-    // the brightest pieces are taken to be equally white in all photos
-    const wh = loose.map(p => li(...low([p.x, p.y]), 3)).filter(c => c[1] > .3).sort((a, b) => a[1] - b[1]), white = wh.length > 7 ? wh[wh.length * .85 | 0] : null; lib.set(id, { models, white });
-    if (map) { const w = small.w, h = small.h, LS = LEN; puz = { id, map, w, h, k, F, li, len, LEN: LS, T: g.T, iT: inv(g.T), cam: g.cam, dens: len * 1.25, white }; puz.pts = rim(F, k, map, w, h, g.T, LS, len); puz.anchors = anchors(map, w, h, len).map(a => { const [x, y] = up([a.x, a.y]), p = ap(g.T, x, y); return { kind: a.kind, X: x, Y: y, x: p[0] / LS, y: p[1] / LS }; }).filter(a => puz.pts.some(p => Math.abs(p.x - a.x) < .25 && Math.abs(p.y - a.y) < .25)); }
+    // the walls of a box look like darker board, so only the floor between the pieces counts
+    const floor = map || loose.length < 3 ? null : new Uint8Array(small.w * small.h); if (floor) fill(floor, small.w, small.h, hull(loose.flatMap(p => p.line.filter((_, i) => i % 6 === 0).map(q => q.map(v => (v + .5) / k - .5)))), 1);
+    const board = Uint8Array.from(C.N, (v, i) => +(map ? map[i] === 0 : v > 165 && v < 205)), bl = label(board, small.w, small.h), wide = new Set(bl.c.filter(c => c.a > len * len * .5).map(c => c.n)), li = light(small, i => wide.has(bl.L[i]) && (!floor || floor[i]), len), low = p => p.map(v => (v + .5) / k - .5), models = loose.map(p => { const { line: e, dark } = exact(F, p.line, len * k), m = model(p, e, g.T, LEN, g.cam); m.rough = !!dark; m.strip = strip(li, e.map(low), len, .1); m.sg = hyp(.012, .05 / Math.sqrt(all.length)); m.lit = li.at(...low([p.x, p.y])); { const iT = inv(g.T); m.grain = grain(C, m.c[0] / LEN, m.c[1] / LEN, len, (x, y) => low(ap(iT, x * LEN, y * LEN))); } p.pts = e; return m; });
+    // The bright pieces are taken to be equally white in all photos. Never one piece alone, it may be light blue.
+    // Without enough loose pieces on the puzzle photo its finished part has to do: other pieces, so less certain.
+    // A box with only dark pieces has no white: its brightest pieces are darker than the bare cardboard. Taking them for white turned black into white.
+    const bright = c => { c = c.filter(c => c[1] > .3).sort((a, b) => a[1] - b[1]); c = c.filter((_, i) => i >= c.length * .4 && i < c.length * .95); return c.length > 4 && med(c.map(v => v[1])) > li.mid * .8 ? [0, 1, 2].map(k => c.reduce((a, v) => a + v[k], 0) / c.length) : null; };
+    let white = bright(loose.map(p => li(...low([p.x, p.y]), 3))), rough = !white; if (rough && map) { const o = [], st = Math.round(len / 2); for (let y = st; y < small.h - st; y += st) for (let x = st; x < small.w - st; x += st) if ([[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].every(([u, v]) => map[(y + v) * small.w + x + u] === 1)) o.push(li(x, y, 3)); white = bright(o); }
+    lib.set(id, { models, white, rough, li });
+    if (map) { const w = small.w, h = small.h, LS = LEN; puz = { id, map, w, h, k, F, C, grains: new Map(), li, len, LEN: LS, T: g.T, iT: inv(g.T), cam: g.cam, dens: len * 1.25, white, rough, small }; before = null; puz.pts = rim(F, k, map, w, h, g.T, LS, len); puz.anchors = onBoard(anchors(map, w, h, len)); }
     return { quad: q && q.map(up), tilt: g.tilt, len: len * k, open: puz && map ? puz.anchors.map(a => [a.X, a.Y]) : null, pieces: loose.map(p => ({ x: p.x, y: p.y, pts: p.pts })) };
+  }
+  const onBoard = (list, ox = 0, oy = 0) => list.map(a => { const X = (a.x + ox + .5) * puz.k - .5, Y = (a.y + oy + .5) * puz.k - .5, p = ap(puz.T, X, Y); return { kind: a.kind, X, Y, x: p[0] / puz.LEN, y: p[1] / puz.LEN }; }).filter(a => puz.pts.some(p => Math.abs(p.x - a.x) < .25 && Math.abs(p.y - a.y) < .25) && straight(a));
+  // Finished pieces lie straight on the board. A loose piece that wasn't recognised as one is tilted, its knobs are no places to fill.
+  const straight = a => { const h = new Float32Array(30); for (const p of puz.pts) if (Math.abs(p.x - a.x) < .75 && Math.abs(p.y - a.y) < .75) { const t = Math.atan2(p.ny, p.nx) * 57.3 + 361.5; for (let k = -2; k <= 2; k++) h[((t / 3 | 0) + k + 30) % 30] += 3 - Math.abs(k); } let m = 0; for (let i = 1; i < 30; i++) if (h[i] > h[m]) m = i; return m < 4 || m > 26; };
+
+  // A piece was put in: from now on it is finished puzzle, and its free sides are places for others. No new photo needed.
+  // part: the photo around it with the piece already drawn in, from x0, y0. pts: its outline in the photo.
+  let before = null; // for taking the last one out again
+  function fix({ data: d, w: pw, h: ph, x0, y0 }, pts) {
+    const { map, w: W, h: H, k, F, small, len, T, LEN } = puz, line = pts.map(p => p.map(v => (v + .5) / k - .5)), cx = line.reduce((a, p) => a + p[0], 0) / line.length, cy = line.reduce((a, p) => a + p[1], 0) / line.length, R = len * 2.4;
+    const ox = Math.max(0, Math.floor(cx - R)), oy = Math.max(0, Math.floor(cy - R)), sw = Math.min(W, Math.ceil(cx + R)) - ox, sh = Math.min(H, Math.ceil(cy + R)) - oy, { pts: pts0, anchors: anchors0 } = puz;
+    const save = (a, w, h, x, y, n, m) => { const l = Math.max(0, x), r = Math.min(w, x + n), rows = []; for (let v = Math.max(0, y); v < Math.min(h, y + m); v++) rows.push([v * w + l, a.slice(v * w + l, v * w + r)]); return () => rows.forEach(([i, b]) => a.set(b, i)); };
+    const back = [save(map, W, H, ox, oy, sw, sh), save(F.N, F.W, F.H, x0, y0, pw, ph), save(F.B, F.W, F.H, x0, y0, pw, ph), save(small.data, W * 4, H, ox * 4, oy, sw * 4, sh)]; before = () => { back.forEach(f => f()); puz.pts = pts0; puz.anchors = anchors0; before = null; };
+    const M = new Uint8Array(pw * ph); fill(M, pw, ph, pts.map(p => [p[0] - x0, p[1] - y0]), 1);
+    for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) if (M[y * pw + x]) { const X = x + x0, Y = y + y0, j = (y * pw + x) * 4; if (X < 0 || Y < 0 || X >= F.W || Y >= F.H) continue; F.N[Y * F.W + X] = warm(d[j], d[j + 1], d[j + 2]) * F.N.at(X, Y); F.B[Y * F.W + X] = luma(d[j], d[j + 1], d[j + 2]); }
+    const was = map.slice(), P = new Uint8Array(W * H); fill(P, W, H, line, 1); const r = Math.max(2, Math.round(len * .065));
+    for (let y = oy; y < oy + sh; y++) for (let x = ox; x < ox + sw; x++) { const i = y * W + x; if (P[i]) { map[i] = 1; const c = patch(d, pw, ph, (x + .5) * k - .5 - x0, (y + .5) * k - .5 - y0, k > 1.5 ? 1 : 0); for (let q = 0; q < 3; q++) small.data[i * 4 + q] = c[q]; } else if (map[i] !== 1) { // the thin line between the piece and its finished neighbours isn't open
+      let a = 0, b = 0; for (let v = -r; v <= r && !(a && b); v++) for (let u = -r; u <= r; u++) if (u * u + v * v <= r * r + 1 && x + u >= 0 && y + v >= 0 && x + u < W && y + v < H) { const j = i + v * W + u; if (P[j]) a = 1; else if (was[j] === 1) b = 1; } if (a && b) map[i] = 1; } }
+    const sub = new Uint8Array(sw * sh); for (let y = 0; y < sh; y++) sub.set(map.subarray((y + oy) * W + ox, (y + oy) * W + ox + sw), y * sw); const c = ap(T, (cx + .5) * k - .5, (cy + .5) * k - .5).map(v => v / LEN), near = p => Math.abs(p.x - c[0]) < 1.7 && Math.abs(p.y - c[1]) < 1.7;
+    puz.pts = puz.pts.filter(p => !near(p)).concat(rim(F, k, sub, sw, sh, T, LEN, len, ox, oy).filter(near)); puz.anchors = puz.anchors.filter(p => !near(p)).concat(onBoard(anchors(sub, sw, sh, len), ox, oy).filter(near));
+    return puz.anchors.length;
+  }
+
+  // The same pieces in two photos, for example the box before and after taking a new photo. Returns for every piece of photo a
+  // its number in photo b, or -1 if it isn't clearly one piece and no other.
+  function follow(a, b, details) {
+    const M = 24, C = 5, sign = m => m.sides.map((_, i) => { const n = m.o.length, s = m.I[i], l = (m.I[(i + 1) % 4] - s + n) % n, p = [], c = []; for (let j = 0; j < M; j++) { const t = s + l * j / M, q = Math.floor(t), f = t - q, u = m.o[q % n], v = m.o[(q + 1) % n]; p.push([u[0] + (v[0] - u[0]) * f, u[1] + (v[1] - u[1]) * f]); } for (let j = 0; j < C; j++) { const z = [0, 0, 0]; let w = 0; for (let t = Math.floor(2 + (l - 4) * j / C); t < 2 + (l - 4) * (j + 1) / C; t++) { const e = tint(m.strip[(s + t) % n]); w++; for (let k = 0; k < 3; k++) z[k] += e[k]; } c.push(z.map(v => v / (w || 1))); } return { p, c, kind: m.sides[i].kind }; });
+    const A = (lib.get(a)?.models || []).map(sign), B = (lib.get(b)?.models || []).map(sign), pair = (x, y) => { let best = null; for (let r = 0; r < 4; r++) { if (x.some((s, i) => s.kind !== y[(i + r) % 4].kind)) continue;
+      let n = 0, ax = 0, ay = 0, bx = 0, by = 0, aa = 0, bb = 0, d = 0, e = 0; for (let i = 0; i < 4; i++) for (let j = 0; j < M; j++) { const u = x[i].p[j], v = y[(i + r) % 4].p[j]; n++; ax += u[0]; ay += u[1]; bx += v[0]; by += v[1]; aa += u[0] ** 2 + u[1] ** 2; bb += v[0] ** 2 + v[1] ** 2; d += u[0] * v[0] + u[1] * v[1]; e += u[0] * v[1] - u[1] * v[0]; }
+      aa -= (ax * ax + ay * ay) / n; bb -= (bx * bx + by * by) / n; d -= (ax * bx + ay * by) / n; e -= (ax * by - ay * bx) / n; const z = hyp(d, e) / aa, k = Math.max(.96, Math.min(1.04, z)), out = Math.sqrt(Math.max(0, bb - 2 * k * hyp(d, e) + k * k * aa) / n) * 100; if (best && out > best.out) continue;
+      const diff = x.flatMap((s, i) => s.c.map((c, j) => c.map((v, q) => v - y[(i + r) % 4].c[j][q]))), tone = [0, 1, 2].map(q => diff.reduce((a, c) => a + c[q], 0) / diff.length); best = { out, tone, res: diff.reduce((a, c) => a + c.reduce((m, v, q) => m + Math.min(9, ((v - tone[q]) / PATTERN[q]) ** 2), 0), 0) / diff.length / 3 }; } return best; };
+    const all = A.map(x => B.map(y => pair(x, y))), choose = cost => { const cs = all.map(r => r.map(p => p ? cost(p) : 99)), two = l => { let a = 99, b = 99, i = -1; l.forEach((v, j) => { if (v < a) { b = a; a = v; i = j; } else if (v < b) b = v; }); return { a, b, i }; }, cols = B.map((_, j) => two(cs.map(r => r[j]))); return cs.map((r, i) => { const t = two(r), c = cols[t.i]; return c && c.i === i ? { i: t.i, cost: t.a, gap: Math.min(t.b, c.b) - t.a } : null; }); };
+    // first by outline and pattern; the sure ones show how much the light differs, then the tone counts as well
+    const base = p => (p.out / 1.4) ** 2 + p.res, one = choose(base).map((m, i) => m && m.gap > 2.5 && m.cost < 5 ? all[i][m.i].tone : null).filter(Boolean), off = one.length > 4 ? [0, 1, 2].map(q => med(one.map(t => t[q]))) : null;
+    const last = choose(p => base(p) + (off ? p.tone.reduce((s, v, q) => s + ((v - off[q]) / TONE[q]) ** 2, 0) / 2 : 0)); const found = last.map(m => m && m.gap > 3 && m.cost < 4 + m.gap ? m.i : -1); return details ? { found, all, last } : found;
+  }
+
+  // Where places on the puzzle are in a new photo of it. a, b: { quad, small }. The puzzle may have been photographed from
+  // another side, so the picture itself decides which corner is which. null: not the same puzzle.
+  function moved(a, b, pts) {
+    const N = 40, grey = (s, T) => { const o = []; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const p = ap(T, (x + .5) / N, (y + .5) / N), k = s.w / s.full; o.push(patch(s.data, s.w, s.h, p[0] * k, p[1] * k, 2).reduce((a, v) => a + v, 0)); } const m = o.reduce((a, v) => a + v, 0) / o.length, d = Math.sqrt(o.reduce((a, v) => a + (v - m) ** 2, 0)) || 1; return o.map(v => (v - m) / d); };
+    const unit = [[0, 0], [1, 0], [1, 1], [0, 1]], Ta = homography(unit, a.quad), ga = grey(a.small, Ta); let best = null, next = -1; for (let r = 0; r < 4; r++) { const T = homography(unit, a.quad.map((_, i) => b.quad[(i + r) % 4])), g = grey(b.small, T), c = g.reduce((s, v, i) => s + v * ga[i], 0); if (!best || c > best.c) { next = best ? best.c : -1; best = { c, T }; } else next = Math.max(next, c); }
+    if (best.c < .5 || best.c < next + .1) return null; const I = inv(Ta); return pts.map(p => { const q = ap(I, p[0], p[1]); return ap(best.T, q[0], q[1]); });
   }
   const order = q => { const c = [0, 1].map(k => q.reduce((a, p) => a + p[k], 0) / 4), o = [...q].sort((a, b) => Math.atan2(a[1] - c[1], a[0] - c[0]) - Math.atan2(b[1] - c[1], b[0] - c[0])); let s = 0; o.forEach((p, i) => { if (p[0] + p[1] < o[s][0] + o[s][1]) s = i; }); return o.map((_, i) => o[(s + i) % 4]); };
 
   // Every place inside the region (photo pixels) with the pieces that could go there.
-  // skip: pieces already used, as "photo:number"; filled: places already filled
-  function search({ x0, y0, x1, y1 }, skip, filled, prog) {
+  // skip: pieces already used, as "photo:number"; filled: places already filled; learned: for every photo the tones (E.tone) of
+  // pieces that did fit. They show how the light of that photo really differs, better than comparing white.
+  function search({ x0, y0, x1, y1 }, skip, filled, learned, prog) {
     const { iT, LEN, len, k, anchors: an, white } = puz, px = len * k, near = an.filter(a => a.X > x0 - px && a.X < x1 + px && a.Y > y0 - px && a.Y < y1 + px), inside = (x, y) => { const p = ap(iT, x * LEN, y * LEN); return p[0] > x0 && p[0] < x1 && p[1] > y0 && p[1] < y1 && !filled.some(f => hyp(f[0] - p[0], f[1] - p[1]) < px * .45); };
-    const list = []; for (const [id, l] of lib) { const gain = white && l.white && id !== puz.id ? white.map((v, i) => Math.max(.4, Math.min(2.5, v / l.white[i]))) : [1, 1, 1]; l.models.forEach((m, i) => { if (!skip.includes(id + ':' + i)) list.push({ id, i, m, gain }); }); }
+    const list = []; for (const [id, l] of lib) { const gain = white && l.white && id !== puz.id ? white.map((v, i) => Math.max(.4, Math.min(2.5, v / l.white[i]))) : [1, 1, 1], T0 = id === puz.id ? TONE : white && l.white && !puz.rough && !l.rough ? TONE2 : TONE3, seen = id !== puz.id && learned?.[id] || [], room = T0.map((t, k) => t * t - TONE[k] ** 2), own = TONE.map(t => t * t), tilt = own.map((o, k) => seen.reduce((a, t) => a + t[k], 0) * room[k] / (seen.length * room[k] + o)), T = own.map((o, k) => Math.sqrt(o + room[k] * o / (seen.length * room[k] + o))); l.models.forEach((m, i) => { if (!skip.includes(id + ':' + i)) list.push({ id, i, m, gain, T, tilt, flat: Math.log(T[0] * T[1] * T[2]) }); }); }
     if (!near.length || !list.length) return { places: [], open: near.length, n: list.length };
-    // evidence: seams that run on, colours that continue, outline that fits. Calibrated on real photos against mirrored pieces.
-    const sj = Math.max(.011, .63 / px), base = Math.max(.4, 32 / px), G = (u, s) => Math.exp(-u * u / 2 / s / s) / s, ls = u => Math.log((.88 * G(u, sj) + .12 * G(u, .07)) / G(u, .07));
-    const weigh = (models, part) => place(models, near, { inside, tick: t => prog((part + t) / 2) }).filter(r => r.sides > 1 && r.fit < 2.6 && locks(models[r.m], r)).map(r => { const m = models[r.m], J = seams(m, r), E = colour(m, r, list[r.m].gain); r.seam = J.reduce((a, j) => a + ls(j.u), 0); const same = list[r.m].id === puz.id, a = same ? 6 : 6.5, b = same ? 3.5 : 4; r.E = E; // brightness and hue may differ this much
-      r.off = E ? (E.tone[0] / a) ** 2 + (E.tone[1] ** 2 + E.tone[2] ** 2) / b ** 2 : 4; r.tone = 1.5 - r.off / 2 - (E ? (E.res / 5) ** 2 : 3) / 2; // a match says little, most pieces are pale; a difference says a lot
-      r.sc = r.seam + r.tone - Math.max(0, r.fit - base) * 2.2 + (r.sides - 1) * .9; return r; }).filter(r => r.off < 6).sort((a, b) => b.sc - a.sc);
+    // evidence: seams that run on, colours that continue, outline that fits. Calibrated with real pieces whose place is known (test/lifted.mjs).
+    // Seams say less than one would think: 7 in 10 are where they should be for the right piece, but 5 in 10 for a wrong one too.
+    const sj = Math.max(.011, .8 / px), base = Math.max(.4, 32 / px), G = (u, s) => Math.exp(-u * u / 2 / s / s) / s, ls = u => Math.log(.62 * G(u, sj) / G(u, .045) + .38), le = u => Math.log((.85 * G(u, .035) + .15 * G(u, .15)) / G(u, .11));
+    const weigh = (models, part) => place(models, near, { inside, tick: t => prog((part + t) / 2) }).filter(r => r.sides > 1 && r.fit < 2.6 && locks(models[r.m], r)).map(r => { const m = models[r.m], J = seams(m, r), E = colour(m, r, list[r.m].gain); r.seam = J.reduce((a, j) => a + ls(j.u), 0); r.long = ends(m, r).reduce((a, u) => a + le(u), 0); r.streak = streaks(m, r); let { T, tilt, flat } = list[r.m]; if (m.rough && E && E.tone[0] > tilt[0]) { T = [hyp(T[0], 14), T[1], T[2]]; flat = Math.log(T[0] * T[1] * T[2]); } r.E = E; // glossy dark pieces reflect the lamp: brighter than their neighbours says little, darker still counts
+      r.off = E ? E.tone.reduce((a, v, k) => a + ((v - tilt[k]) / T[k]) ** 2, 0) : 4; r.tone = 3.6 - .65 * flat - r.off / 2 - (E ? Math.max(1, Math.min(5, E.res)) - 1.6 : 2); // a match says little, most pieces are pale; a difference says a lot
+      r.sc = 1.2 * r.seam + .8 * r.long + .9 * r.streak + .7 * r.tone - Math.max(0, r.fit - base) * (m.rough ? 3 : 5) + (r.sides - 1) * .85; return r; }).filter(r => r.off < 10).sort((a, b) => b.sc - a.sc);
     const real = weigh(list.map(l => l.m), 0), fake = weigh(list.map(l => mirrored(l.m)), 1), places = [];
     for (const r of real) { let p = places.find(p => hyp(p.x - r.x, p.y - r.y) < .42); if (!p) { if (places.some(p => hyp(p.x - r.x, p.y - r.y) < .7)) continue; places.push(p = { x: r.x, y: r.y, c: [] }); } if (!p.c.some(c => c.m === r.m) && p.c.length < 8) p.c.push(r); }
     // what mirrored pieces reach at this place, and usually in this area
     const luck = p => fake.find(r => hyp(p.x - r.x, p.y - r.y) < .42)?.sc ?? -9, all = places.map(luck).sort((a, b) => a - b), usual = all[all.length * .6 | 0] ?? -9;
     const shown = (m, r) => { const c = Math.cos(r.th), s = Math.sin(r.th), e = Math.exp(r.P[3]); return m.o.filter((_, i) => i % 2 === 0).map(([x, y]) => ap(iT, ((x * c - y * s) * e + r.x) * LEN, ((x * s + y * c) * e + r.y) * LEN)); };
-    return { open: near.length, n: list.length, places: places.map(p => { const chance = Math.max(usual, luck(p)), at = ap(iT, p.x * LEN, p.y * LEN); return { x: at[0], y: at[1], chance, luck: luck(p), c: grade(p.c.map(r => ({ id: list[r.m].id, i: list[r.m].i, sc: r.sc, fit: r.fit, sides: r.sides, X: r.x, Y: r.y, seam: r.seam, tone: r.tone, E: r.E, paint: list[r.m].gain.map(g => g * list[r.m].m.lit / puz.li.at((at[0] + .5) / k - .5, (at[1] + .5) / k - .5)), edge: facing(list[r.m].m, r), th: r.th, pts: shown(list[r.m].m, r), at: ap(iT, r.x * LEN, r.y * LEN) })), chance) }; }) };
+    return { open: near.length, n: list.length, places: places.map(p => { const chance = Math.max(usual, luck(p)), at = ap(iT, p.x * LEN, p.y * LEN); return { x: at[0], y: at[1], chance, luck: luck(p), c: grade(p.c.map(r => ({ id: list[r.m].id, i: list[r.m].i, sc: r.sc, dark: list[r.m].m.rough, fit: r.fit, sides: r.sides, X: r.x, Y: r.y, seam: r.seam, long: r.long, streak: r.streak, tone: r.tone, E: r.E, paint: { mul: list[r.m].gain, add: list[r.m].gain.map(g => 255 * (g * list[r.m].m.lit - puz.li.at((at[0] + .5) / k - .5, (at[1] + .5) / k - .5))) }, edge: facing(list[r.m].m, r), th: r.th, pts: shown(list[r.m].m, r), at: ap(iT, r.x * LEN, r.y * LEN) })), chance) }; }) };
   }
   // The piece's sides as they lie on the board: right, bottom, left, top. kind 1 leg, -1 opening; at: where along the board
   function facing(m, r) { const c = Math.cos(r.th), s = Math.sin(r.th), o = []; for (const e of m.sides) { const nx = e.uy * c + e.ux * s, ny = e.uy * s - e.ux * c, k = Math.abs(nx) > Math.abs(ny) ? nx > 0 ? 0 : 2 : ny > 0 ? 1 : 3; o[k] = { kind: e.kind, at: k % 2 ? r.x + e.hx * c - e.hy * s : r.y + e.hx * s + e.hy * c }; } return o; }
   // Can two suggestions lie next to each other? a and b: { X, Y: middle in piece widths, edge }
   function agree(a, b) { const dx = b.X - a.X, dy = b.Y - a.Y, k = Math.abs(dx) > Math.abs(dy) ? dx > 0 ? 0 : 2 : dy > 0 ? 1 : 3, along = Math.max(Math.abs(dx), Math.abs(dy)), across = Math.min(Math.abs(dx), Math.abs(dy)); if (along > 1.5 || across > .45) return true; const p = a.edge[k], q = b.edge[(k + 2) % 4]; return !!p && !!q && p.kind === -q.kind && p.kind !== 0 && Math.abs(p.at - q.at) < .09; }
   // sure: 2 good match (only the clear winner), 1 possible, 0 not worth showing. c: candidates for one place, best first
-  function grade(c, chance) { c.forEach((r, n) => { r.sure = !n && r.sc >= 3.2 && r.sc > chance + .8 && !(c[1]?.sc > r.sc - .7) ? 2 : (r.sc >= .3 && r.sc > chance - 2) || (r.sc > -4 && r.sc > chance + 2) ? 1 : 0; }); return c; }
-  return { KINDS, grade, agree, detect, photo, search, drop(id) { lib.delete(id); if (puz?.id === id) puz = null; }, reset() { lib.clear(); puz = null; } };
+  // Tested with gaps in the new photo of the real puzzle and the same pieces as photographed three days before: the score itself says little,
+  // the lead over the second piece and over mirrored pieces says a lot.
+  function grade(c, chance) { c.forEach((r, n) => { r.sure = !n && !r.dark && r.sc > -1 && r.sc > chance + 1.5 && !(c[1]?.sc > r.sc - 2.2) ? 2 : r.sc > c[0].sc - 3.5 && ((r.sc > -2.5 && r.sc > chance - 2) || (r.sc > -7 && r.sc > chance + 2) || (r.dark && r.sc > -4.5 && r.sc > chance)) ? 1 : 0; }); return c; } // dark pieces score lower: their outline is measured less well
+  return { KINDS, grade, agree, detect, photo, search, fix, unfix() { before?.(); }, follow, moved, drop(id) { lib.delete(id); if (puz?.id === id) puz = null; }, reset() { lib.clear(); puz = null; } };
 }

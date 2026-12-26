@@ -40,7 +40,7 @@ const run = ([seed, tilt, straighten]) => {
   const q = [[60, 60], [1100, 60], [1100, 710], [60, 710]].map(p => ap(F, p));
   const E = engine(), img = { data: g.getImageData(0, 0, w, h).data, w, h }, r0 = E.photo('b', { big: img, small: img, f: .6 * Math.hypot(w, h), role: 'puzzle', quad: straighten ? q : undefined }, E.detect(img, E.KINDS));
   if (!r0.quad) return [0, 0, truth.length];
-  const found = E.search({ x0: 0, y0: 0, x1: w, y1: h }, [], [], () => 0).places, near = (a, b) => Math.hypot(a.x - b[0], a.y - b[1]) < r0.len * .4; let first = 0, top3 = 0;
+  const found = E.search({ x0: 0, y0: 0, x1: w, y1: h }, [], [], {}, () => 0).places, near = (a, b) => Math.hypot(a.x - b[0], a.y - b[1]) < r0.len * .4; let first = 0, top3 = 0;
   for (const t of truth) { const p = found.find(p => near(p, ap(F, t.gap))), z = ap(F, t.pos), k = p ? p.c.findIndex(c => near(r0.pieces[c.i], z)) : -1; first += k === 0; top3 += k >= 0 && k < 3; }
   return [first, top3, truth.length];
 };

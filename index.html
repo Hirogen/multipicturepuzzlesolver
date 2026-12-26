@@ -13,7 +13,7 @@ h1,h2,h3,p{margin:0}h1{font-size:25px;line-height:1.05}h2{font-size:22px;line-he
 .w{max-width:1100px;margin:auto;padding-inline:16px}
 button,.file{font:inherit;font-weight:700;line-height:1.2;min-height:46px;padding:9px 16px;border-radius:9px;border:2px solid currentColor;background:none;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-align:center}
 .file{position:relative}.file input{position:absolute;opacity:0;width:1px;height:1px}
-.main{background:var(--hit);color:var(--onhit);border-color:var(--hit)}button:disabled{opacity:.45;cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.main{background:var(--hit);color:var(--onhit);border-color:var(--hit)}button:disabled,.file:has(:disabled){opacity:.45;cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 :focus-visible,.file:focus-within{outline:3px solid var(--hit);outline-offset:2px}
 [hidden]{display:none!important}.soft{color:var(--soft);font-size:15px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -25,7 +25,7 @@ header{background:var(--card);color:var(--onc);padding-block:12px}header .w{disp
 #strip{display:flex;gap:8px;overflow-x:auto;padding:10px 16px;border-bottom:1px solid var(--line);scrollbar-width:thin}
 #strip>*{flex:none}#strip .ph{width:92px;min-height:88px;padding:4px;flex-direction:column;gap:3px;justify-content:flex-start;border-color:var(--line);font-size:14px}#strip .ph[aria-pressed=true]{background:none;color:inherit;border-color:var(--hit);box-shadow:inset 0 0 0 1px var(--hit)}
 #strip canvas{width:80px;height:54px;border-radius:5px;background:var(--board);display:block}#strip .file{min-height:88px;border-style:dashed;max-width:130px}
-#say{padding-block:12px 10px;font-weight:700}#bar{display:flex;flex-wrap:wrap;gap:10px;padding-bottom:16px}
+#say{padding-block:12px 10px;font-weight:700}#bar{display:flex;flex-wrap:wrap;gap:10px;padding-bottom:16px}#view[hidden]+#region:not([aria-pressed=true]){background:var(--hit);color:var(--onhit);border-color:var(--hit)}
 .note{border:2px solid var(--line);border-radius:9px;padding:10px 14px;margin-bottom:14px;font-size:15px}
 .gap{border-top:1px solid var(--line);padding-block:18px 22px}.list{display:grid;gap:22px 28px;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));margin-top:12px}
 .hit{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}.hit canvas{width:100%;aspect-ratio:1;display:block;background:var(--board);border-radius:9px}.hit button:nth-of-type(1){grid-column:1/-1}.hit p{grid-column:1/-1;font-size:15px;line-height:1.35;color:var(--soft)}.hit b{color:var(--ink)}
@@ -37,23 +37,23 @@ header{background:var(--card);color:var(--onc);padding-block:12px}header .w{disp
 
 <section id="start" class="w">
 <h2>Which loose piece goes where?</h2>
-<p>Start with a photo of the puzzle, with its whole border in the picture. Loose pieces may lie on it. Then add photos of more loose pieces, for example in the box, and draw a frame around the area you want to fill.</p>
+<p>Start with a photo of the puzzle, with its whole border in the picture. Loose pieces may lie on it. Then add photos of more loose pieces, for example in the box, zoom in to the area you want to fill, and search it.</p>
 <label class="file main">Add the puzzle photo<input class="add" data-role="puzzle" type="file" accept="image/*"></label>
 <p class="soft">No photo at hand? <button id="demo">Try the example</button></p>
 </section>
 
 <div id="work" hidden>
-<div id="stage"><canvas id="cv" aria-label="Your photo. On the puzzle photo, drag a frame around the area to fill."></canvas><div id="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Show whole photo">⤢</button></div></div>
+<div id="stage"><canvas id="cv" aria-label="Your photo. Zoom in on the puzzle photo to the area to fill."></canvas><div id="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Show whole photo">⤢</button></div></div>
 <div id="strip" aria-label="Your photos"></div>
 <main class="w">
 <p id="say" role="status" aria-live="polite"></p>
-<div id="bar"><button class="main" id="region">Mark an area</button><button id="again" hidden>Search again</button></div>
+<div id="bar"><button id="undo" hidden>Undo</button><button class="main" id="view" hidden>Search this view</button><button id="region">Mark an area</button><button id="again" hidden>Search again</button><label class="file" id="repl"><span id="replt">New photo of the puzzle</span><input class="add" id="swap" data-role="puzzle" type="file" accept="image/*"></label></div>
 <p class="note" id="small" hidden></p>
 <section id="res" aria-label="Results"></section>
 <section id="set">
 <h2 id="sett"></h2>
 <div id="setcor"><h3>Border of the puzzle</h3><p class="soft" id="corp"></p><button id="cor">Tap 4 corners</button></div>
-<div class="acts"><label class="file" id="repl">Replace the puzzle photo<input class="add" data-role="puzzle" type="file" accept="image/*"></label><button id="del">Remove this photo</button></div>
+<div class="acts"><button id="del">Remove this photo</button></div>
 </section></main></div>
 
 <section id="tips"><div class="w"><h2>Photos that work</h2><ul>
@@ -61,7 +61,8 @@ header{background:var(--card);color:var(--onc);padding-block:12px}header .w{disp
 <li>Puzzle: the whole border in the picture, as large as possible, on a brown or beige surface.</li>
 <li>Loose pieces: picture side up. They may touch, but what is covered can’t be measured.</li>
 <li>Hold the phone level, with even light and no flash.</li>
-<li>A place needs at least 2 finished neighbours. The more, the surer.</li></ul>
+<li>A place needs at least 2 finished neighbours. The more, the surer.</li>
+<li>“It fits” puts the piece into the picture. When you have moved many pieces, take a new photo: crossed-out pieces stay crossed out.</li></ul>
 <p>Your photos stay on this device. They aren’t uploaded.</p></div></section>
 <script src="engine.js"></script><script src="sample.js"></script><script src="app.js"></script>
 </body></html>
