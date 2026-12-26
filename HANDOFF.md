@@ -1,37 +1,37 @@
-# Handoff, 26 December 2026
+# Handoff, 26 December 2026, evening
 
 Read this first, then `CLAUDE.md` (how it works, what we learned). Delete this file once it is worked through.
 
-## Where it stands
-- Everything up to 26 December is committed and published. A push to `main` publishes.
-- All tests pass in Chrome, the page test on the drawn puzzle also in WebKit (Safari's engine). Not tried on a real phone.
+## What the owner reported, with original photos from the phone
+"Some green suggestions fit, some don't. Contours are not seen, or the colour doesn't fit: a light blue is suggested for a dark blue."
 
-## What the owner reported on 26 December, with new photos
 | Report | Cause | Now |
 | --- | --- | --- |
-| Black pieces not identified | touching pieces ran together; their shadow counted as piece; a box with only black pieces was matched as if its pieces were white | 68 instead of 53 found in the box, about 40 instead of 15 on the board; colours are right. **Which one fits is still a guess** |
-| Teeth and side lengths don't match | outline counted too little; a side that was too long or too short cost nothing | outline counts most, side ends are checked |
-| Light pieces have contours and streaks | only average colours were compared | direction of the streaks counts where it is clear |
+| Green ones that don't fit | neighbours of a gap have play, which counted against the right piece; edges measured at side wall and shadow | every side may shift a little, the edge of the top face is measured, the bar for green is higher |
+| Contours not seen | only average colours and streak direction were compared | the yellow-blue course along each seam counts |
+| Light blue for dark blue | white balance taken from the average piece; tone averaged over all sides | certain pieces correct the balance first; every side counts for itself |
 
-`test/twodays.mjs`, 49 gaps with known answers: right piece first 16 -> 22, good matches 1 -> 8, none wrong.
+On these photos: 6 good matches (f1:120, f0:167, 23, 191, 155, 104 in `test/sharp.mjs -v`), only 1 of them also among the 6 of the version before.
 
 ## Open
-- **Dark pieces:** real ones fit no better than mirrored ones at WhatsApp size (34 pixels per piece). Ask for the original photo, or one of only the dark part from close up. If that is no better either, another idea is needed.
-- **Speed on a real phone is unknown.** On the PC the puzzle photo takes about 10 s (before: 7).
-- The weights in `search` were fitted on 32 of these gaps, the limits in `grade()` on the same set. With the next photos, move the present set to `testpictures/old` and check again. The hand-placed pieces in `twodays.mjs` then need new coordinates.
-- A box photo added as the puzzle can be accepted, because the carton's edge looks like a border.
-- Undo takes back only the last answer.
+- **Ask whether those pieces really fit.** Nothing but trying them proves it.
+- Dark pieces are still never more than "possible", and mostly not shown at all.
+- Loose pieces lying on the finished part are mostly not found.
+- Speed on the PC with the original photos: board 16 s, two boxes 19 s, search 14 s (before 15, 15, 11). Phone unknown.
+- Weights and limits for sharp photos were set on the same three photos they are tested on. Check with the next ones.
 
 ## Where to turn the screws
 | What | Where in `engine.js` |
 | --- | --- |
-| Weight of outline, length, streaks, seams, colour | `search`: `r.sc` |
-| Good match, possible, hidden | `grade()` |
-| Side ends, streaks | `ends()`, `streaks()` |
-| Edge of dark pieces | `darker()`, `refineDark()` |
+| Score, small photos / sharp photos | `search`: `r.sc`, first and second formula; tone is added in `balance` |
+| Good match, possible, hidden | `grade()`, sharp photos first |
+| Play of the neighbours, usual gap between pieces | `place`: `SG`, `KERF` |
+| Tone per side | `NEAR` (same photo), `OTHER` (other photo), `ANY` (any two pieces) |
+| Contours | `contours()` |
+| Edges in sharp photos | `stepLight`, `stepFace`, `stepDark`, `lampOf`, `onto` |
+| Edges in small photos | `refine`, `refineDark` |
 | Cutting touching pieces apart | `cuts()`, second round in `app.js`: `AGAIN` |
-| How different a tone may be | `TONE` (same photo), `TONE2` (other photo), `TONE3` (rough white), `PATTERN` |
 | Leg and opening rules | `locks()` (finished neighbours), `agree()` (two suggestions) |
 
 ## Judging by eye
-`node test/look.mjs <folder>` draws every suggestion into its gap for five areas. Use a folder outside the project: the pictures show a private home. It showed the black-as-white mistake that no test had caught.
+`node test/sharp.mjs --pics=<folder>` or `node test/look.mjs <folder>`. Use a folder outside the project: the pictures show a private home.

@@ -1,4 +1,4 @@
-// Runs the tests in two groups side by side (all at once would overload the computer) and prints each result when it is done.
+// Runs the tests in three groups, each side by side (all at once would overload the computer) and prints each result when it is done.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -8,4 +8,5 @@ const run = (...a) => new Promise(done => {
   p.on('close', code => { console.log(`--- ${a.join(' ')}${code ? '  FAILED' : ''}\n${out}`); if (code) process.exitCode = 1; done(); });
 });
 await Promise.all([run('synthetic.mjs'), run('engine.mjs'), run('follow.mjs'), run('app.mjs', 'drawn'), run('app.mjs', 'filling')]);
-await Promise.all([run('twodays.mjs'), run('app.mjs', 'real'), run('lifted.mjs'), run('real.mjs')]);
+await Promise.all([run('twodays.mjs'), run('app.mjs', 'real'), run('lifted.mjs')]);
+await Promise.all([run('sharp.mjs'), run('real.mjs')]);
